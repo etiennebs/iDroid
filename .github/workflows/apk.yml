@@ -34,6 +34,15 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      ios_parts:
+        description: >-
+          Where the iOS-side parts come from: mac (built here with Xcode) or release (taken
+          unchanged from the v0.8 release APK, for a fork when no hosted Mac is free; guest/
+          changes are then not in the APK)
+        type: choice
+        options: [mac, release]
+        default: mac
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -70,7 +79,10 @@ jobs:
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle \
             .github/workflows/apk.yml)
           [ -n "$INPUTS" ]
-          echo "key=ios-$(echo "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          KEY=ios-$(echo "$INPUTS" | sha256sum | cut -d' ' -f1)
+          # Parts taken from a release are kept apart: never what a Mac build of these sources finds.
+          [ "${{ inputs.ios_parts }}" != release ] || KEY=$KEY-release-v0.8
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: kept
         with:
@@ -78,9 +90,49 @@ jobs:
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
 
+  # A fork with no hosted Mac free: the parts the v0.8 release was built with, unpacked from its
+  # APK into the layout `ios` packs (scripts/build-apk.sh says where each goes in the APK).
+  ios-release:
+    needs: ios-kept
+    if: needs.ios-kept.outputs.hit != 'true' && inputs.ios_parts == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Unpack the v0.8 release's iOS-side parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.8 -R tiann/iDroid -p 'iDroid-v0.8.apk' -D rel
+          unzip -q rel/iDroid-v0.8.apk 'assets/*' -d apk
+          A=apk/assets; B=build
+          mkdir -p $B/camera $B/guest-audio $B/guest-audio-mac $B/guest-installer $B/guest-dns \
+            $B/gpu/bundle $B/gpu/bundle-watch $B/gpu/bundle-mac
+          cp $A/camera/ISP.mediacapture $B/camera/
+          cp -R $A/audio/iDroidAudio.driver $B/guest-audio/
+          cp -R $A/audio-mac/iDroidAudio.driver $B/guest-audio-mac/
+          cp $A/daemons/idroid-installd $B/guest-installer/
+          if [ -d $A/share/Payload ]; then mkdir -p $B/guest-installer/share && cp -R $A/share/Payload $B/guest-installer/share/; fi
+          cp $A/daemons/idroid-dns $B/guest-dns/
+          cp $A/daemons-mac/idroid-dns $B/guest-dns/idroid-dns-mac
+          cp -R $A/gpu/reims-graphics.bundle $B/gpu/bundle/
+          cp -R $A/gpu-watch/reims-graphics.bundle $B/gpu/bundle-watch/
+          cp -R $A/gpu-mac/reims-graphics.bundle $B/gpu/bundle-mac/
+          mkdir -p build/ios
+          tar -cf build/ios/ios.tar -C build camera guest-audio guest-audio-mac guest-installer guest-dns \
+            gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
+            gpu/bundle-mac/reims-graphics.bundle
+          tar -tf build/ios/ios.tar | cut -d/ -f1-3 | sort -u
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: build/ios/
+          retention-days: 1
+          if-no-files-found: error
+
   ios:
     needs: ios-kept
-    if: needs.ios-kept.outputs.hit != 'true'
+    if: needs.ios-kept.outputs.hit != 'true' && inputs.ios_parts != 'release'
     # The project's own Mac; a fork (no such runner) uses GitHub's hosted macOS and the newest
     # Xcode 27 installed there.
     runs-on: ${{ github.repository == 'tiann/iDroid' && 'xcode-27' || 'macos-26' }}
@@ -139,11 +191,12 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: [ios-kept, ios]
+    needs: [ios-kept, ios, ios-release]
     # ios skipped is the kept parts found; without this a skipped need skips this.
     if: >-
       !cancelled() && needs.ios-kept.result == 'success'
       && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
+      && (needs.ios-release.result == 'success' || needs.ios-release.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
