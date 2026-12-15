@@ -66,6 +66,12 @@ final class DisplayLink {
         return LOADED ? frameCount() : 0;
     }
 
+    /** Counts the same incoming frames as frames(), including those coalesced by pacing.
+     * Pass null to stop recording their arrival times. */
+    static long frameHistory(long[] times) {
+        return LOADED ? frameHistoryNative(times) : 0;
+    }
+
     /**
      * The size of the picture the host's frames carry, as the last one said it: width in the
      * high half of the long, height in the low, 0 where none has come. Under hardware rendering
@@ -126,6 +132,8 @@ final class DisplayLink {
     private static native void setAlpha(float alpha);
 
     private static native long frameCount();
+
+    private static native long frameHistoryNative(long[] times);
 
     private static native long frameSizeNative();
 

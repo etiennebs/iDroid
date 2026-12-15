@@ -69,6 +69,10 @@ static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the su
 static int g_shown = 1;                       // the panel is on
 static float g_alpha = 0;                     // how much the layer shows (Java's boot animation is under it)
 static int64_t g_frames;                      // frames the host has sent, all told
+// Same ring layout as PerformanceStats. Only the opt-in overlay needs arrival times.
+enum { kFrameTimes = 501 };
+static jlong g_frame_times[kFrameTimes];
+static _Atomic int g_timing;  // also read before taking g_lock, ahead of any pacing wait
 static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
@@ -561,6 +565,7 @@ static void serve(int fd) {
         if (fence >= 0) close(fence);
         break;
       }
+      int64_t received = g_timing ? mono_ns() : 0;
       int skip = superseded(fd);
       int64_t t0 = mono_ns();
       pthread_mutex_lock(&g_lock);
@@ -568,7 +573,10 @@ static void serve(int fd) {
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
       int resized = 0;
-      if (b && g_layer) ++g_frames;
+      if (b && g_layer) {
+        g_frame_times[g_frames % kFrameTimes] = received;
+        ++g_frames;
+      }
       if (b && g_layer && !skip) {
         apply(b->buffer, b->width, b->height, fence, p.c, p.d);
         resized = g_size_changed;
@@ -920,6 +928,21 @@ JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env
   int64_t n = g_frames;
   pthread_mutex_unlock(&g_lock);
   return n;
+}
+
+// Snapshot the ring and its write position together. Don't hold g_lock across JNI calls.
+JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameHistoryNative(JNIEnv* env, jclass cls,
+                                                                           jlongArray times) {
+  (void)cls;
+  jlong history[kFrameTimes];
+  if (times && (*env)->GetArrayLength(env, times) != kFrameTimes) return -1;
+  pthread_mutex_lock(&g_lock);
+  g_timing = times != NULL;
+  jlong count = g_frames;
+  if (times) memcpy(history, g_frame_times, sizeof history);
+  pthread_mutex_unlock(&g_lock);
+  if (times) (*env)->SetLongArrayRegion(env, times, 0, kFrameTimes, history);
+  return count;
 }
 
 // The size of the picture the host's frames carry, as the last one said it, in one read: width
