@@ -4,7 +4,6 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
-import android.os.Build;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -17,7 +16,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 
 /** The default network's IPv4 prefixes and next hop, which an app cannot read from Linux's
@@ -43,6 +46,20 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         } catch (RuntimeException e) {
             current = null;
             Log.w("iDroid", "Default network unavailable", e);
+        }
+    }
+
+    /** Publishes the default network again now, as a change would (Network diagnostics). */
+    static synchronized boolean republish(Context context) {
+        ConnectivityManager cm = context.getApplicationContext().getSystemService(ConnectivityManager.class);
+        if (cm == null || current == null) return false;
+        try {
+            current.active = cm.getActiveNetwork();
+            current.write(current.active == null ? null : cm.getLinkProperties(current.active));
+            return true;
+        } catch (RuntimeException e) {
+            Log.w("iDroid", "Cannot publish the default network again", e);
+            return false;
         }
     }
 
@@ -77,14 +94,19 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                             break;
                         }
                     }
+                    boolean any = false;
                     for (LinkAddress a : properties.getLinkAddresses()) {
                         if (!(a.getAddress() instanceof Inet4Address)) continue;
-                        out.write(a.getAddress().getAddress());
-                        int prefix = a.getPrefixLength();
-                        out.writeInt(prefix == 0 ? 0 : -1 << (32 - prefix));
-                        out.write(gateway);
-                        out.writeInt(hasDefault ? 1 : 0);
+                        record(out, a.getAddress().getAddress(), a.getPrefixLength(), gateway, hasDefault);
+                        any = true;
                     }
+                    // An IPv6-only network (most 5G and many LTE carriers) reaches IPv4 through
+                    // Android's 464XLAT CLAT: its IPv4 address and default route are on a
+                    // stacked link, v4-<interface>, which LinkProperties' public view omits.
+                    // Publish that address as a direct default route, which it is, so the
+                    // kernel does not have to fall back to netlink (which an app may be
+                    // refused) to find out whether IPv4 has a way out.
+                    if (!any && hasIpv6Default(properties)) clat(out, properties.getInterfaceName());
                 }
             }
             if (!tmp.renameTo(file)) throw new IOException("Cannot publish IPv4 routes");
@@ -97,6 +119,38 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             // clear the previous network's list rather than leave it stale.
             writeDns(null);
             Log.w("iDroid", "Cannot update network-v4", e);
+        }
+    }
+
+    private static void record(DataOutputStream out, byte[] address, int prefix, byte[] gateway,
+            boolean hasDefault) throws IOException {
+        out.write(address);
+        out.writeInt(prefix <= 0 ? 0 : -1 << (32 - Math.min(prefix, 32)));
+        out.write(gateway);
+        out.writeInt(hasDefault ? 1 : 0);
+    }
+
+    private static boolean hasIpv6Default(LinkProperties properties) {
+        for (RouteInfo r : properties.getRoutes())
+            if (r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet6Address) return true;
+        return false;
+    }
+
+    /** The CLAT's IPv4 address on v4-IFACE, if Android has started one, as a direct route. */
+    static boolean clat(DataOutputStream out, String iface) throws IOException {
+        if (iface == null) return false;
+        try {
+            NetworkInterface stacked = NetworkInterface.getByName("v4-" + iface);
+            if (stacked == null) return false;
+            boolean any = false;
+            for (InterfaceAddress a : stacked.getInterfaceAddresses()) {
+                if (!(a.getAddress() instanceof Inet4Address)) continue;
+                if (out != null) record(out, a.getAddress().getAddress(), a.getNetworkPrefixLength(), new byte[4], true);
+                any = true;
+            }
+            return any;
+        } catch (SocketException | SecurityException e) {
+            return false;
         }
     }
 

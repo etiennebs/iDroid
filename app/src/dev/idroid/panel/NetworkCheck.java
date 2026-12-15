@@ -37,7 +37,7 @@ final class NetworkCheck {
             if (cm == null) return c.getString(R.string.net_unknown);
             NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
             if (caps == null) return c.getString(R.string.net_offline);
-            return c.getString(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            return c.getString(transport(caps)) + " · " + c.getString(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     ? R.string.net_validated : R.string.net_unverified)
                     + (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ? " · VPN" : "");
         } catch (RuntimeException e) {
@@ -45,8 +45,46 @@ final class NetworkCheck {
         }
     }
 
+    // The underlying transport. A VPN's capabilities carry its underlying network's transport
+    // too, so look for the physical ones first. The cellular generation (LTE, 5G) needs
+    // READ_PHONE_STATE, which iDroid does not ask for, so it is not shown.
+    private static int transport(NetworkCapabilities caps) {
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return R.string.net_type_wifi;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return R.string.net_type_cellular;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return R.string.net_type_ethernet;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return R.string.net_type_vpn;
+        return R.string.net_type_other;
+    }
+
+    // What the guest is given: the IPv4 route iDroid published (none, direct, via gateway) and
+    // whether a DNS server list was published (empty under Private DNS, by design).
+    private static String published(Context c, Device device) {
+        File home = device.home(c);
+        String route = NetworkSummary.ipv4(new File(home, "network-v4"));
+        File dns = new File(home, "network-dns");
+        int servers = 0;
+        try {
+            if (dns.isFile())
+                for (String line : new String(Files.readAllBytes(dns.toPath()), StandardCharsets.UTF_8).split("\n"))
+                    if (!line.trim().isEmpty()) servers++;
+        } catch (IOException | SecurityException e) {
+            servers = -1;
+        }
+        return c.getString(R.string.net_published, route,
+                servers < 0 ? c.getString(R.string.net_unknown) : String.valueOf(servers));
+    }
+
     private static String host(Context c) {
-        return c.getString(R.string.net_host, androidNetwork(c)) + "\n\n";
+        String text = c.getString(R.string.net_host, androidNetwork(c));
+        Device device = Device.current(c);
+        if (device != null && device.ios()) {
+            try {
+                text += "\n" + published(c, device);
+            } catch (RuntimeException ignored) {
+                // The summary is informational; the check below does not depend on it.
+            }
+        }
+        return text + "\n\n";
     }
 
     static void show(Activity a, Device device) {
@@ -55,7 +93,12 @@ final class NetworkCheck {
             return;
         }
         AlertDialog.Builder dialog = new AlertDialog.Builder(a).setTitle(R.string.net_check)
-                .setNegativeButton(android.R.string.cancel, null);
+                .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(R.string.net_refresh, (d, w) -> {
+                    boolean done = NetworkLink.republish(a);
+                    android.widget.Toast.makeText(a, done ? R.string.net_refreshed : R.string.net_refresh_none,
+                            android.widget.Toast.LENGTH_SHORT).show();
+                });
         if (current != null && current.device == device) {
             dialog.setMessage(a.getString(R.string.net_previous, current.unseen)).show();
             current = null;
