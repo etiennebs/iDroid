@@ -5,12 +5,12 @@ This build is based on **v0.8** (`5513f0f`). Its branches are in the local clone
 
 | Branch | Content |
 | --- | --- |
-| `custom/integration` | v0.8 plus the three workstreams below, merged |
+| `custom/integration` | v0.8 plus the five workstreams below, merged |
 | `custom/ws-c-network` | Workstream C: mobile data and 464XLAT, network diagnostics |
 | `custom/ws-a-gestures` | Workstream A: Shizuku gesture guard |
 | `custom/ws-b-account` | Workstream B: Apple Account job restore (backport of #1627) |
-| `custom/ws-d-perf` | Workstream D: nothing yet (see "Performance") |
-| `custom/ws-e-package` | Opt-in Android application ID and launcher label |
+| `custom/ws-d-perf` | Workstream D: performance overlay (Codex, reviewed) |
+| `custom/ws-e-package` | Workstream E: opt-in application ID for a side-by-side APK (Codex, reviewed) |
 
 `main` and the upstream branches are untouched.
 
@@ -96,17 +96,30 @@ modem. It reaches the Internet through Android anyway.
 
 ## Performance
 
-v0.8 already has: refresh-rate cap (Auto/60/30), Turnip driver modes, ADPF hint sessions with
-frame-critical threads, and render quality and zoom. Upstream `main` added a measured performance
-overlay (#788) and present-gap tooling (`gpu/perf/`). Their dependencies on later PanelView and
-MacControls changes make a blind backport to v0.8 unsafe, so they are **not included**. Per your
-requirement, no GPU, kernel or scheduler optimisation was made without profiling: no benchmark
-exists, and none is claimed. The work needs a build and the phone (`gpu/perf/present.py`,
-Perfetto, simpleperf).
+v0.8 already has a refresh-rate cap (Auto/60/30), Turnip driver modes, ADPF hint sessions with
+frame-critical threads, and render quality and zoom.
+
+**New: Settings → Performance overlay** (off by default). It is upstream's #788, backported to
+v0.8 by Codex (GPT-6.3-Astra) and extended. It shows:
+- Delivered FPS, timed from iOS's frame arrivals on the hardware (GPU) and software paths.
+  Android redraws are not counted, and a window where both paths deliver is left out of the
+  average.
+- Session average FPS, and 1% low over up to 500 frame intervals (shown after 100).
+- A graph of the last 120 frame times, the display mode, the rate iOS requested, and the
+  rendering path.
+- CPU (100% = one core) and RAM (PSS) summed over **every iDroid process, iOS included**.
+  Claude's review changed this: Codex's version counted only the Android UI process.
+- Battery temperature (Android gives an app no SoC temperature).
+- **GPU n/a**: an unprivileged app cannot read Adreno utilisation.
+
+No GPU, kernel or scheduler optimisation was made without profiling. No benchmark has been run,
+and none is claimed. Use the overlay, `gpu/perf/present.py`, Perfetto and simpleperf on the phone
+to find the actual bottlenecks first.
 
 ## Review
 
-Codex (GPT-6.3-Astra) reviewed workstreams A and C. All 8 findings were fixed in follow-up
+Codex (GPT-6.3-Astra) wrote workstreams D (overlay) and E (application ID), which Claude reviewed.
+Codex also reviewed workstreams A and C. All 8 findings were fixed in follow-up
 commits: Shizuku loss, multi-window and Watch cases in the guard; the watchdog handshake;
 command timeouts; the provider caller check; Shizuku metadata; Refresh status; and the /32 note.
 
