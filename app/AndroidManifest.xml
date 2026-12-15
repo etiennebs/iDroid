@@ -61,6 +61,10 @@
             android:exported="false"
             android:theme="@style/Theme.Idroid"
             android:screenOrientation="portrait" />
+        <!-- Lets Shizuku list iDroid among the apps that may ask for it. -->
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
         <!-- Shizuku delivers its binder here; only the system and shell may call it (ShizukuProvider). -->
         <provider
             android:name=".ShizukuProvider"

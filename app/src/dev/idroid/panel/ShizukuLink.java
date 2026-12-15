@@ -36,8 +36,9 @@ final class ShizukuLink {
     // requestPermission = 14, checkSelfPermission = 15, attachApplication = 17.
     private static final int GET_VERSION = 3, GET_UID = 4, NEW_PROCESS = 8, REQUEST_PERMISSION = 15,
             CHECK_SELF_PERMISSION = 16, ATTACH_APPLICATION = 18;
-    // IRemoteProcess has no explicit ids: waitFor is its fourth method.
-    private static final int PROCESS_WAIT_FOR = 4;
+    // IRemoteProcess has no explicit ids: exitValue, destroy and waitForTimeout are its
+    // fifth, sixth and eighth methods.
+    private static final int PROCESS_EXIT_VALUE = 5, PROCESS_DESTROY = 6, PROCESS_WAIT_FOR_TIMEOUT = 8;
     // IShizukuApplication: bindApplication = 1, dispatchRequestPermissionResult = 2.
     private static final int BIND_APPLICATION = 2, PERMISSION_RESULT = 3;
     static final int API = 13;
@@ -191,10 +192,11 @@ final class ShizukuLink {
     }
 
     /**
-     * Runs a command as Shizuku's user and waits for it; its exit status, or -1. Called off the
-     * main thread. The command line is fixed by the caller, never taken from iOS or a file.
+     * Runs a command as Shizuku's user and waits at most {@code seconds} for it; its exit
+     * status, or -1 (a command still running then is destroyed). Called off the main thread.
+     * The command line is fixed by the caller, never taken from iOS or a file.
      */
-    static int run(String... command) {
+    static int run(int seconds, String... command) {
         IBinder b = binder;
         if (b == null || !granted) return -1;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
@@ -215,17 +217,34 @@ final class ShizukuLink {
             data.recycle();
         }
         if (process == null) return -1;
-        Parcel wait = Parcel.obtain(), status = Parcel.obtain();
         try {
-            wait.writeInterfaceToken(PROCESS);
-            process.transact(PROCESS_WAIT_FOR, wait, status, 0);
-            status.readException();
-            return status.readInt();
+            if (processCall(process, PROCESS_WAIT_FOR_TIMEOUT, seconds) == 0) {
+                processCall(process, PROCESS_DESTROY, -1);
+                Log.w(TAG, "Shizuku: " + command[0] + " timed out");
+                return -1;
+            }
+            return processCall(process, PROCESS_EXIT_VALUE, -1);
         } catch (RemoteException | RuntimeException e) {
             return -1;
+        }
+    }
+
+    // One IRemoteProcess call; its int (or boolean) reply. waitForTimeout takes a long and the
+    // name of a TimeUnit.
+    private static int processCall(IBinder process, int code, int seconds) throws RemoteException {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(PROCESS);
+            if (code == PROCESS_WAIT_FOR_TIMEOUT) {
+                data.writeLong(seconds);
+                data.writeString("SECONDS");
+            }
+            process.transact(code, data, reply, 0);
+            reply.readException();
+            return code == PROCESS_DESTROY ? 0 : reply.readInt();
         } finally {
-            status.recycle();
-            wait.recycle();
+            reply.recycle();
+            data.recycle();
         }
     }
 }
