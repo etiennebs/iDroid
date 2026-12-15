@@ -55,8 +55,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         if (cm == null || current == null) return false;
         try {
             current.active = cm.getActiveNetwork();
-            current.write(current.active == null ? null : cm.getLinkProperties(current.active));
-            return true;
+            return current.write(current.active == null ? null : cm.getLinkProperties(current.active));
         } catch (RuntimeException e) {
             Log.w("iDroid", "Cannot publish the default network again", e);
             return false;
@@ -80,7 +79,8 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     }
 
     // One 16-byte record per IPv4 address. A direct default has no gateway.
-    private void write(LinkProperties properties) {
+    // Whether both files were published.
+    private boolean write(LinkProperties properties) {
         File tmp = new File(file.getParentFile(), "network-v4.tmp");
         try {
             try (DataOutputStream out = new DataOutputStream(new FileOutputStream(tmp))) {
@@ -110,8 +110,9 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                 }
             }
             if (!tmp.renameTo(file)) throw new IOException("Cannot publish IPv4 routes");
-            writeDns(properties);
+            boolean dns = writeDns(properties);
             WifiLink.refresh();
+            return dns;
         } catch (IOException e) {
             tmp.delete();
             file.delete();
@@ -119,6 +120,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             // clear the previous network's list rather than leave it stale.
             writeDns(null);
             Log.w("iDroid", "Cannot update network-v4", e);
+            return false;
         }
     }
 
@@ -160,7 +162,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     //
     // Publish an empty list on a network with strict or active opportunistic
     // Private DNS so the guest cannot use a plaintext fallback there.
-    private void writeDns(LinkProperties properties) {
+    private boolean writeDns(LinkProperties properties) {
         File dns = new File(file.getParentFile(), "network-dns");
         File tmp = new File(file.getParentFile(), "network-dns.tmp");
         try {
@@ -172,10 +174,12 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                     }
             }
             if (!tmp.renameTo(dns)) throw new IOException("Cannot publish DNS servers");
+            return true;
         } catch (IOException e) {
             tmp.delete();
             dns.delete();
             Log.w("iDroid", "Cannot update network-dns", e);
+            return false;
         }
     }
 

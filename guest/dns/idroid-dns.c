@@ -312,10 +312,13 @@ static int read_lease(struct Lease* lease) {
         break;
       }
       // A direct default route: every destination is on the link, as on an iPhone's own
-      // cellular interface. IPMonitor reads a Router equal to the service's own address as
-      // "all routes local to the interface" and still installs the default route, which a
-      // service with no Router never gets (it is demoted and NWI then has no default path:
-      // Settings and the App Store say offline while Safari, which does not ask, works).
+      // cellular interface. A service with no Router is demoted by IPMonitor and gets no
+      // default route, so NWI has no default path (Settings and the App Store say offline
+      // while Safari, which does not ask, works). With Router equal to the service's own
+      // address IPMonitor installs the default route: as "all routes local to the
+      // interface" when the mask is shorter than /32, and for a /32 (a CLAT's 192.0.0.4) as
+      // a gateway route to that address with a host route to it (ip_plugin.c). Both
+      // describe a link with no next hop; the /32 case needs checking on an IPv6-only carrier.
       if (!(rtm->flags & kRtfGateway) && gw->sa_family == AF_LINK) lease->router = lease->addr;
     }
     at = end;
