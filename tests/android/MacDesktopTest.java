@@ -97,13 +97,13 @@ public final class MacDesktopTest {
         cfg.mode = MacDesktop.Mode.VIRTUAL_UHID;
         cfg.hostOs = MacDesktop.HostOs.MACOS;
         cfg.forwardAudio = true;
-        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 35),
+        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 35, "dev.idroid.panel"),
                 "scrcpy --new-display=1920x1080/160 --start-app=dev.idroid.panel --no-vd-system-decorations --fullscreen --keyboard=uhid --mouse=uhid --video-bit-rate=24M --shortcut-mod=ralt --stay-awake",
                 "macOS VIRTUAL_UHID");
 
         cfg.hostOs = MacDesktop.HostOs.WINDOWS;
         cfg.forwardAudio = false;
-        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 35),
+        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 35, "dev.idroid.panel"),
                 "scrcpy.exe --new-display=1920x1080/160 --start-app=dev.idroid.panel --no-vd-system-decorations --fullscreen --keyboard=uhid --mouse=uhid --video-bit-rate=24M --shortcut-mod=rctrl --stay-awake --no-audio",
                 "Windows VIRTUAL_UHID no-audio");
 
@@ -111,29 +111,29 @@ public final class MacDesktopTest {
         cfg.mode = MacDesktop.Mode.MIRROR_UHID;
         cfg.turnScreenOff = true;
         cfg.forwardAudio = true;
-        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 30),
+        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 30, "dev.idroid.panel"),
                 "scrcpy --fullscreen --keyboard=uhid --mouse=uhid --turn-screen-off --video-bit-rate=24M --shortcut-mod=rctrl --stay-awake",
                 "Linux MIRROR_UHID");
 
         cfg.turnScreenOff = false;
-        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 30),
+        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 30, "dev.idroid.panel"),
                 "scrcpy --fullscreen --keyboard=uhid --mouse=uhid --video-bit-rate=24M --shortcut-mod=rctrl --stay-awake",
                 "Linux MIRROR_UHID screen-on");
 
         cfg.mode = MacDesktop.Mode.VIRTUAL_SDK;
         cfg.forwardAudio = false;
-        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 29),
-                "scrcpy --new-display=1920x1080/160 --start-app=dev.idroid.panel --no-vd-system-decorations --fullscreen --video-bit-rate=24M --shortcut-mod=rctrl --stay-awake",
+        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 29, "example.custom"),
+                "scrcpy --new-display=1920x1080/160 --start-app=example.custom --no-vd-system-decorations --fullscreen --video-bit-rate=24M --shortcut-mod=rctrl --stay-awake",
                 "Linux VIRTUAL_SDK API 29 omits --no-audio");
 
         cfg.mode = MacDesktop.Mode.MIRROR_SDK;
         cfg.turnScreenOff = true;
         cfg.forwardAudio = false;
-        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 28),
+        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 28, "dev.idroid.panel"),
                 "scrcpy --fullscreen --turn-screen-off --video-bit-rate=24M --shortcut-mod=rctrl --stay-awake",
                 "Linux MIRROR_SDK API 28 omits --no-audio");
 
         cfg.mode = MacDesktop.Mode.EXTERNAL_DISPLAY;
-        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 35), "", "EXTERNAL_DISPLAY empty command");
+        checkEq(MacDesktop.buildCommand(cfg, 1080, 2400, 420, 35, "dev.idroid.panel"), "", "EXTERNAL_DISPLAY empty command");
     }
 }

@@ -14,7 +14,6 @@ final class MacDesktop {
     static final int MIN_HEIGHT = 480, MAX_HEIGHT = 2560;
     static final int DEFAULT_WIDTH = 1920, DEFAULT_HEIGHT = 1080, DEFAULT_DPI = 160;
     static final String VIDEO_BIT_RATE = "24M";
-    static final String PACKAGE_ID = "dev.idroid.panel";
     static final String SCRCPY_RELEASES_URL = "https://github.com/Genymobile/scrcpy/releases";
 
     private MacDesktop() { }
@@ -209,19 +208,15 @@ final class MacDesktop {
         return g[0] + "\u00d7" + g[1];
     }
 
-    static String buildCommand(Config cfg, int displayW, int displayH, int displayDpi) {
-        return buildCommand(cfg, displayW, displayH, displayDpi, 35);
-    }
-
     /** Builds the one-line scrcpy command for the selected host OS, mode, geometry, and API level. */
-    static String buildCommand(Config cfg, int displayW, int displayH, int displayDpi, int sdkInt) {
+    static String buildCommand(Config cfg, int displayW, int displayH, int displayDpi, int sdkInt, String packageId) {
         if (cfg == null || cfg.mode == null || !cfg.mode.usesScrcpy()) return "";
         HostOs os = cfg.hostOs != null ? cfg.hostOs : HostOs.MACOS;
         int[] g = resolveGeometry(cfg, displayW, displayH, displayDpi);
         StringBuilder sb = new StringBuilder(os.executable());
         if (cfg.mode == Mode.VIRTUAL_UHID) {
             sb.append(" --new-display=").append(g[0]).append('x').append(g[1]).append('/').append(g[2]);
-            sb.append(" --start-app=").append(PACKAGE_ID);
+            sb.append(" --start-app=").append(packageId);
             sb.append(" --no-vd-system-decorations");
             sb.append(" --fullscreen");
             sb.append(" --keyboard=uhid --mouse=uhid");
@@ -231,7 +226,7 @@ final class MacDesktop {
             if (cfg.turnScreenOff) sb.append(" --turn-screen-off");
         } else if (cfg.mode == Mode.VIRTUAL_SDK) {
             sb.append(" --new-display=").append(g[0]).append('x').append(g[1]).append('/').append(g[2]);
-            sb.append(" --start-app=").append(PACKAGE_ID);
+            sb.append(" --start-app=").append(packageId);
             sb.append(" --no-vd-system-decorations");
             sb.append(" --fullscreen");
         } else if (cfg.mode == Mode.MIRROR_SDK) {

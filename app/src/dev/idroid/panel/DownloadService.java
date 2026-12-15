@@ -26,7 +26,8 @@ import android.util.Log;
  * screen is off: they take a while.
  */
 public final class DownloadService extends Service {
-    static final String START = "dev.idroid.panel.download.START", PAUSE = "dev.idroid.panel.download.PAUSE";
+    static final String START = ApkConfig.APPLICATION_ID + ".download.START";
+    static final String PAUSE = ApkConfig.APPLICATION_ID + ".download.PAUSE";
     private static final String CHANNEL = "download";
     private static final int NOTIFICATION = 1;
 

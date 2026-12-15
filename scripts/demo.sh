@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The demo: the Android app (dev.idroid.panel) runs iOS itself. It carries ikernel; the
+# The demo: the Android app (IDROID_APP_ID) runs iOS itself. It carries ikernel; the
 # firmware lives in its data directory; opening the app boots launchd (up to SpringBoard)
 # and shows the phone's screen.
 #   scripts/demo.sh           # install the app, the firmware (first time), and open it
@@ -19,6 +19,11 @@ cd "$(dirname "$0")/.."
 IDROID_TARGET=app
 export IDROID_TARGET
 . scripts/device.sh
+# Check before dkill: a build-only environment assignment does not carry over to demo.sh.
+if [ "$1" != stop ] && [ "$(cat build/apk/app-id 2>/dev/null)" != "$PKG" ]; then
+  echo "demo.sh: build the APK with the same IDROID_APP_ID ($PKG) before deploying" >&2
+  exit 1
+fi
 dkill  # also a system started from the shell (scripts/run.sh): it would hold the panel's port
 [ "$1" = stop ] && exit 0
 adb install -r build/apk/idroid.apk >/dev/null
@@ -55,6 +60,6 @@ scripts/install-audio.sh
 # What the app's first-run guide would have the user do is done (the limit above, the
 # firmware): the app boots without it.
 dsh "touch $D/setup-by-script"
-adb shell am start -n $PKG/.MainActivity >/dev/null
+adb shell am start -n "$PKG/$JAVA_PACKAGE.MainActivity" >/dev/null
 echo "The app is open and iOS is booting in it, up to the Home Screen (there is no lock screen)."
 echo "Log: adb shell run-as $PKG cat files/ikernel.log"

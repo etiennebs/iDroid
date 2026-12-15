@@ -7,8 +7,9 @@
 #   scripts/panel.sh shot out.png | tap X Y | swipe X0 Y0 X1 Y1 SECONDS | key home | wake | sleep S ...
 #   PANEL_PORT  the local port (27142)
 HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/app-id.sh"
 PORT=${PANEL_PORT:-27142}
-adb forward tcp:$PORT tcp:27042 > /dev/null
+adb forward tcp:$PORT tcp:$APP_PANEL_PORT > /dev/null
 exec python3 -c '
 import runpy, socket, sys
 port, script = int(sys.argv[1]), sys.argv[2]

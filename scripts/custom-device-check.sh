@@ -8,7 +8,8 @@
 #
 #   ANDROID_SERIAL=<serial> scripts/custom-device-check.sh [package]
 set -u
-PKG="${1:-dev.idroid.panel}"
+if [ -n "${1:-}" ]; then IDROID_APP_ID=$1; fi
+. "$(dirname "$0")/app-id.sh"
 mask() { if [ "${SHOW_ADDRESSES:-0}" = 1 ]; then cat; else sed -E 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ipv4>/g; s/([0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}/<ipv6>/g'; fi; }
 a() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
 

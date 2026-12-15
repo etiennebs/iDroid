@@ -31,7 +31,8 @@
 #pragma once
 #include <stdint.h>
 
-#define IDROID_DISPLAY_LINK_NAME "idroid-display"
+// The relay runs as the app, even for an adb shell boot. Each install has its own uid.
+#define IDROID_DISPLAY_LINK_NAME "idroid-display-%u"
 
 enum {
   kDisplayBuffer = 0x46424449,    // 'IDBF'
