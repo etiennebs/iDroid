@@ -226,8 +226,9 @@ static int serve_queries(void) {
 }
 
 // en0's service in configd's store: State:/Network/Service/<id>/IPv4 and DNS. IPMonitor
-// makes a service with an address and router primary. A direct link gets a supplemental
-// resolver instead. Looked at again every few seconds, as nothing
+// makes a service with an address and router primary; a direct link (cellular) names its own
+// address as the router, as IPMonitor expects of a link with no next hop. Only a link with no
+// default route at all gets a supplemental resolver instead. Looked at again every few seconds, as nothing
 // tells this daemon when Android's network changes; published again when it has, or when the
 // store has lost it (configd started again).
 //
@@ -247,7 +248,7 @@ extern const char* sc_error_string(int) __asm__("_SCErrorString");
 #define SERVICE_KEY "State:/Network/Service/dev.idroid.en0/"
 enum { kRecheckSeconds = 10 };
 
-enum { kNetRtFlags = 2, kRtfGateway = 0x2, kRtaxDst = 0, kRtaxGateway = 1, kRtaxMax = 8 };
+enum { kNetRtDump = 1, kRtfGateway = 0x2, kRtaxDst = 0, kRtaxGateway = 1, kRtaxMax = 8 };
 struct RouteMessage {
   uint16_t msglen;
   uint8_t version, type;
@@ -277,7 +278,9 @@ static int read_lease(struct Lease* lease) {
   freeifaddrs(list);
   if (!lease->addr.s_addr) return 0;
   unsigned index = if_nametoindex("en0");
-  int mib[6] = {CTL_NET, PF_ROUTE, 0, AF_INET, kNetRtFlags, kRtfGateway};
+  // The whole table, not only RTF_GATEWAY routes: a cellular link (and a CLAT, a VPN's tun)
+  // reaches the Internet over a direct default route that names the link, not a router.
+  int mib[6] = {CTL_NET, PF_ROUTE, 0, AF_INET, kNetRtDump, 0};
   size_t size = 0;
   if (!index || sysctl(mib, 6, NULL, &size, NULL, 0) != 0) return -1;
   if (!size) return 1;
@@ -303,9 +306,17 @@ static int read_lease(struct Lease* lease) {
     struct sockaddr* dst = found[kRtaxDst];
     struct sockaddr* gw = found[kRtaxGateway];
     if (rtm->index == index && dst && dst->sa_family == AF_INET && dst->sa_len >= 8 && gw &&
-        gw->sa_family == AF_INET && gw->sa_len >= 8 && !((struct sockaddr_in*)dst)->sin_addr.s_addr) {
-      lease->router = ((struct sockaddr_in*)gw)->sin_addr;
-      break;
+        !((struct sockaddr_in*)dst)->sin_addr.s_addr) {
+      if ((rtm->flags & kRtfGateway) && gw->sa_family == AF_INET && gw->sa_len >= 8) {
+        lease->router = ((struct sockaddr_in*)gw)->sin_addr;
+        break;
+      }
+      // A direct default route: every destination is on the link, as on an iPhone's own
+      // cellular interface. IPMonitor reads a Router equal to the service's own address as
+      // "all routes local to the interface" and still installs the default route, which a
+      // service with no Router never gets (it is demoted and NWI then has no default path:
+      // Settings and the App Store say offline while Safari, which does not ask, works).
+      if (!(rtm->flags & kRtfGateway) && gw->sa_family == AF_LINK) lease->router = lease->addr;
     }
     at = end;
   }
@@ -341,7 +352,7 @@ static int publish(SCDynamicStoreRef store, const struct Lease* lease) {
                router = one_address(lease->router), servers = one_address((struct in_addr){htonl(INADDR_LOOPBACK)});
     const void* ipv4_keys[] = {CFSTR("Addresses"), CFSTR("SubnetMasks"), CFSTR("InterfaceName"), CFSTR("Router")};
     const void* ipv4_values[] = {addresses, masks, CFSTR("en0"), CFArrayGetValueAtIndex(router, 0)};
-    // Direct links have no router for IPMonitor to elect as primary. Ask
+    // Without any default route there is no router for IPMonitor to elect as primary. Ask
     // configd for a supplemental resolver matching the root domain instead.
     const void* root = CFSTR("");
     CFArrayRef domains = CFArrayCreate(NULL, &root, 1, &kCFTypeArrayCallBacks);

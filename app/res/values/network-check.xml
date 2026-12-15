@@ -21,4 +21,13 @@
     <string name="net_skipped">Not tested</string>
     <string name="net_http">Connected, server returned a non-2xx status</string>
     <string name="net_tls">TLS or certificate error</string>
+    <string name="net_type_wifi">Wi-Fi</string>
+    <string name="net_type_cellular">Mobile data</string>
+    <string name="net_type_ethernet">Ethernet</string>
+    <string name="net_type_vpn">VPN</string>
+    <string name="net_type_other">Other network</string>
+    <string name="net_published">Given to iOS · IPv4 route: %1$s · DNS servers: %2$s</string>
+    <string name="net_refresh">Refresh link</string>
+    <string name="net_refreshed">Network details sent to iOS again</string>
+    <string name="net_refresh_none">Network link not running. Start iOS first.</string>
 </resources>
