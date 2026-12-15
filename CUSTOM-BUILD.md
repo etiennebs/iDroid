@@ -10,12 +10,12 @@ This build is based on **v0.8** (`5513f0f`). Its branches are in the local clone
 | `custom/ws-a-gestures` | Workstream A: Shizuku gesture guard |
 | `custom/ws-b-account` | Workstream B: Apple Account job restore (backport of #1627) |
 | `custom/ws-d-perf` | Workstream D: nothing yet (see "Performance") |
+| `custom/ws-e-package` | Opt-in Android application ID and launcher label |
 
 `main` and the upstream branches are untouched.
 
-> **Nothing here has been compiled or run yet.** The machine this was written on has 2 GB
-> free disk, no JDK, Android SDK/NDK, Go, Rust or Xcode, and no phone attached. Every change
-> below is source-only and **untested**. "Implemented" means code exists, not that it works.
+> **The APK has not been compiled or tested on a phone.** The packaging tests check
+> build inputs without a JDK, Android SDK or NDK. Device behavior remains unverified.
 
 ## Changelog (against v0.8)
 
@@ -123,10 +123,8 @@ SystemUI holds.
   with your own key, so **Android refuses to install it over the official app**. Android does not
   remove anything in that case: your app, firmware and iOS data stay as they are.
 - **Do not uninstall the official app to make room.** That deletes its prepared firmware and iOS data.
-- To run both side by side, the build needs its own package name **and** its own provider
-  authorities (`dev.idroid.panel.logs`, `dev.idroid.panel.shizuku`, …). This rename has not been
-  done yet. It must be built and tested first. The second install then downloads and prepares
-  the firmware again (~11 GB plus ~50 GB free).
+- For a separate install, follow [Building a side-by-side APK](#building-a-side-by-side-apk).
+  Budget for another firmware download (~11 GB) and preparation (~50 GB free).
 - iOS data cannot move between the two apps without root: each app's data is private.
 
 ## How to build the APK
@@ -134,11 +132,11 @@ SystemUI holds.
 From a Linux or macOS machine with ~25 GB free (see `docs/building.md`):
 
 ```sh
-git checkout custom/integration
+# Run from the checkout containing the changes you want to build.
 scripts/build.sh && scripts/build-fwprep.sh
 scripts/gpu-sources.sh && scripts/build-gpu.sh   # GPU rendering
 scripts/build-dns.sh                              # macOS + Xcode only (needed for the cellular fix)
-scripts/build-apk.sh                              # -> build/apk/idroid.apk
+scripts/build-apk.sh                              # default ID, not for side-by-side installation
 ```
 
 Alternatively, CI: `.github/workflows/apk.yml` builds everything except the iOS parts on GitHub's
@@ -150,3 +148,27 @@ Run `scripts/custom-device-check.sh` with the phone on Wi-Fi, then again on mobi
 case, run **Settings → Network diagnostics → Run check**, open the App Store, and load a page in
 Safari. Then test the gesture steps above with gesture navigation, and again with 3-button
 navigation.
+
+## Building a side-by-side APK
+
+From a checkout with this change, build the components you need as described in
+[docs/building.md](docs/building.md). With Python 3 and Go available, run the following
+for a private test build. Keep the ID exported for any later device scripts in this shell.
+
+```sh
+export IDROID_APP_ID=dev.idroid.panel.custom
+scripts/build.sh &&
+  IDROID_APP_LABEL="iDroid S25" scripts/build-apk.sh &&
+  adb install build/apk/idroid.apk &&
+  adb shell am start -n "$IDROID_APP_ID/dev.idroid.panel.MainActivity"
+```
+
+The ID selects the installed package and both provider authorities. The label alone
+doesn't create a separate install. The build creates or reuses **your own** local
+`build/debug.keystore`. Keep it for updates to this ID. You never need or reuse the
+project's private signing key. Leave the official app installed. The second app has
+its own storage and must download and prepare its own firmware.
+
+Before distributing a modified build, follow [TRADEMARKS.md](TRADEMARKS.md). Choose a
+distinct name, package and icon, and replace the project artwork and boot picture.
+These options leave the Java namespace, in-app branding and artwork unchanged.

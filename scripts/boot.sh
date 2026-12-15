@@ -26,7 +26,7 @@ scripts/install-dns.sh
 scripts/prepare-data.sh >/dev/null
 scripts/install-audio.sh
 scripts/install-installer.sh
-adb forward tcp:27042 tcp:27042 >/dev/null
-adb forward tcp:27043 tcp:27043 >/dev/null
-adb shell "cd $D && (setsid ./ikernel --root root $* /sbin/launchd > boot.log 2>&1 < /dev/null &)"
+adb forward tcp:27042 tcp:$APP_PANEL_PORT >/dev/null
+adb forward tcp:27043 tcp:$((APP_PANEL_PORT + 1)) >/dev/null
+adb shell "cd $D && (setsid ./ikernel --root root --panel-port $APP_PANEL_PORT $* /sbin/launchd > boot.log 2>&1 < /dev/null &)"
 echo "iOS is booting on the device (shell user). tools/panel.py shows and drives its screen."

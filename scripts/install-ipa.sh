@@ -14,10 +14,12 @@ iDroid's inbox on the connected Android device (requires root `su` or debuggable
 The app icon appears on the iOS Home Screen automatically once idroid-installd processes it.
 
 Environment:
+  IDROID_APP_ID    Installed Android application ID (default: dev.idroid.panel)
   ANDROID_SERIAL   Target adb device serial (default: auto-detect USB device)
 EOF
 }
 
+. "$(dirname "$0")/app-id.sh"
 SERIAL="${ANDROID_SERIAL:-}"
 IPA=""
 
@@ -150,16 +152,16 @@ run_remote() {
   if [ "$mode" = su ]; then
     COPYFILE_DISABLE=1 tar -C "$TMP" -cf - Payload | adb -s "$SERIAL" shell "su -c \"eval \\\"\\\$(echo $b64 | base64 -d)\\\"\""
   else
-    COPYFILE_DISABLE=1 tar -C "$TMP" -cf - Payload | adb -s "$SERIAL" shell "run-as dev.idroid.panel sh -c 'eval \"\$(echo $b64 | base64 -d)\"'"
+    COPYFILE_DISABLE=1 tar -C "$TMP" -cf - Payload | adb -s "$SERIAL" shell "run-as $PKG sh -c 'eval \"\$(echo $b64 | base64 -d)\"'"
   fi
 }
 
 if adb -s "$SERIAL" shell "su -c true" >/dev/null 2>&1; then
-  run_remote su /data/data/dev.idroid.panel/files
-elif adb -s "$SERIAL" shell "run-as dev.idroid.panel true" >/dev/null 2>&1; then
+  run_remote su "/data/data/$PKG/files"
+elif adb -s "$SERIAL" shell "run-as $PKG true" >/dev/null 2>&1; then
   run_remote run-as files
 else
-  echo "error: neither root (su) nor debuggable app (run-as dev.idroid.panel) is available on $SERIAL" >&2
+  echo "error: neither root (su) nor debuggable app (run-as $PKG) is available on $SERIAL" >&2
   exit 1
 fi
 

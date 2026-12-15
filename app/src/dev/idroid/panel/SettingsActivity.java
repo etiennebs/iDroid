@@ -657,7 +657,7 @@ public final class SettingsActivity extends Activity {
         launchCard.addView(launchBody);
 
         if (cfg.mode.usesScrcpy()) {
-            String cmd = MacDesktop.buildCommand(cfg, dm[0], dm[1], dm[2], Build.VERSION.SDK_INT);
+            String cmd = MacDesktop.buildCommand(cfg, dm[0], dm[1], dm[2], Build.VERSION.SDK_INT, getPackageName());
             codeBlockWithOs(launchBody, getString(R.string.mac_desktop_launch_cmd_label),
                     cfg.hostOs, cmd, cfg);
             TextView tip = ui.label(launchBody,

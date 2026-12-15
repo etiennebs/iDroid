@@ -7,6 +7,7 @@
 # Debuggable, so that run-as can put the firmware into its data directory.
 set -e
 cd "$(dirname "$0")/.."
+. scripts/app-id.sh
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
 BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)"
 JAR="$SDK/platforms/android-36/android.jar"
@@ -25,9 +26,26 @@ if [ -z "$VERSION_CODE" ]; then
   [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
 fi
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
-"$BT/aapt2" compile --dir app/res -o "$O/res.zip"
-"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+src=app
+set --
+if [ "$PKG" != "$JAVA_PACKAGE" ] || [ -n "${IDROID_APP_LABEL:-}" ]; then
+  src=$O
+  python3 scripts/apk-manifest.py "$O" "$PKG" "${IDROID_APP_LABEL:-}"
+  set -- --custom-package "$JAVA_PACKAGE"
+fi
+"$BT/aapt2" compile --dir "$src/res" -o "$O/res.zip"
+"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest "$src/AndroidManifest.xml" --java "$O/gen" "$@" \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
+# ikernel defaults to 27042. A custom build must not reconnect to the official
+# app's running guest when probing for a previous boot.
+cat > "$O/gen/ApkConfig.java" <<EOF
+// SPDX-License-Identifier: GPL-3.0-or-later
+package $JAVA_PACKAGE;
+final class ApkConfig {
+    static final String APPLICATION_ID = "$PKG";
+    static final int PANEL_PORT = $APP_PANEL_PORT;
+}
+EOF
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')
 (cd "$O/dex" && zip -q -j ../base.apk classes.dex)
@@ -172,5 +190,6 @@ KS=build/debug.keystore
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+printf '%s\n' "$PKG" > "$O/app-id"
 ls -l "$O/idroid.apk"
 echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"
