@@ -40,8 +40,11 @@ This build is based on **v0.8** (`5513f0f`). Its branches are in the local clone
   turns off Android's notification shade, Quick Settings, Home and Recents gestures **only while
   iDroid is in front**. It uses `cmd statusbar send-disable-flag`, the mechanism setup wizards
   and lock-task mode use. Android is not modified, and nothing needs root or ADB at each start.
-- Android's gestures come back on pause, on close, on an uncaught crash, after a kill (through a
-  watchdog started via Shizuku), and at the next start.
+- Android's gestures come back whenever iDroid stops being the top resumed activity: on pause,
+  multi-window, picture in picture, close or an uncaught crash. As a backstop, a single watchdog
+  shell runs through Shizuku and is confirmed running before any flag is set. It clears the
+  flags within about 4 s once iDroid has no resumed activity, even if iDroid was killed or
+  Shizuku stopped. A reboot also clears them.
 - **Emergency exit:** hold both volume keys for 3 seconds to restore Android's gestures and go to
   Android's Home. Locking the phone also restores them.
 - Shizuku is used through a small client written from its published AIDL (`ShizukuLink.java`),
@@ -81,7 +84,7 @@ compatibility (for example upstream PR #2112, AKS selector 43), which helps apps
 | --- | --- | --- |
 | Wi-Fi (gateway) | Unchanged from v0.8: works | No |
 | Mobile data, dual-stack (direct IPv4 route) | iOS now sees a default route; apps should stop reporting offline | **No** |
-| Mobile data, IPv6-only + 464XLAT | IPv4 snapshot no longer empty; same as above | **No** |
+| Mobile data, IPv6-only + 464XLAT | IPv4 snapshot no longer empty. IPMonitor treats the /32 CLAT address as a gateway route to itself, still with a default route; this needs a test | **No** |
 | VPN on Android | Guest traffic uses Android sockets, so the VPN's routing applies | No |
 | Wi-Fi ↔ mobile data handover | Snapshot republished on every LinkProperties change, and the kernel rechecks within 3 s | No |
 | Native IPv6 inside iOS | Not added: en0 is IPv4-only, and IPv6 destinations go out through Android sockets | — |
@@ -100,6 +103,12 @@ MacControls changes make a blind backport to v0.8 unsafe, so they are **not incl
 requirement, no GPU, kernel or scheduler optimisation was made without profiling: no benchmark
 exists, and none is claimed. The work needs a build and the phone (`gpu/perf/present.py`,
 Perfetto, simpleperf).
+
+## Review
+
+Codex (GPT-6.3-Astra) reviewed workstreams A and C. All 8 findings were fixed in follow-up
+commits: Shizuku loss, multi-window and Watch cases in the guard; the watchdog handshake;
+command timeouts; the provider caller check; Shizuku metadata; Refresh status; and the /32 note.
 
 ## Shizuku setup (once)
 
