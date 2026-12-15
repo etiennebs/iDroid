@@ -276,6 +276,7 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
+        if (current.ios()) gestureSettings();
         if (current == Device.WATCH) {
             // On a wrist by default: a watch on its charger shows Nightstand mode when left alone.
             boolean on = BatteryLink.watchOnCharger(this);
@@ -1249,6 +1250,70 @@ public final class SettingsActivity extends Activity {
 
     private void paragraph(CharSequence s) {
         ui.paragraph(body, s);
+    }
+
+    // Re-rendered when Shizuku comes, goes, or answers a permission request.
+    private final ShizukuLink.Listener shizukuChanged = () -> {
+        if (!isFinishing() && !isDestroyed()) render();
+    };
+
+    @Override protected void onDestroy() {
+        ShizukuLink.removeListener(shizukuChanged);
+        super.onDestroy();
+    }
+
+    /** Navigation: Android's edge gestures turned off while iOS is in front, through Shizuku. */
+    private void gestureSettings() {
+        ShizukuLink.addListener(shizukuChanged);
+        LinearLayout g = group(getString(R.string.gestures_title));
+        ShizukuLink.State state = ShizukuLink.state(this);
+        int detail;
+        View.OnClickListener click;
+        switch (state) {
+            case NOT_INSTALLED:
+                detail = R.string.gestures_shizuku_missing;
+                click = v -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://shizuku.rikka.app/download/")));
+                    } catch (ActivityNotFoundException ignored) { }
+                };
+                break;
+            case NOT_RUNNING:
+                detail = R.string.gestures_shizuku_stopped;
+                click = v -> {
+                    Intent open = getPackageManager().getLaunchIntentForPackage(ShizukuLink.MANAGER);
+                    if (open != null) startActivity(open);
+                };
+                break;
+            case NO_PERMISSION:
+                detail = R.string.gestures_shizuku_permission;
+                click = v -> ShizukuLink.requestPermission();
+                break;
+            default:
+                detail = R.string.gestures_shizuku_ready;
+                click = null;
+                break;
+        }
+        row(g, getString(R.string.gestures_shizuku), getString(detail), click);
+        android.content.SharedPreferences prefs = GestureGuard.prefs(this);
+        boolean on = prefs.getBoolean(GestureGuard.ENABLED, false);
+        ui.switchRow(g, getString(R.string.gestures_guard),
+                getString(on ? R.string.gestures_guard_on : R.string.gestures_guard_off), on,
+                (button, checked) -> {
+                    prefs.edit().putBoolean(GestureGuard.ENABLED, checked).apply();
+                    if (checked && ShizukuLink.state(this) == ShizukuLink.State.NO_PERMISSION) ShizukuLink.requestPermission();
+                    if (!checked) GestureGuard.background();
+                    button.post(this::render);
+                });
+        if (on) {
+            ui.switchRow(g, getString(R.string.gestures_shade), getString(R.string.gestures_shade_detail),
+                    prefs.getBoolean(GestureGuard.SHADE, true),
+                    (button, checked) -> prefs.edit().putBoolean(GestureGuard.SHADE, checked).apply());
+            ui.switchRow(g, getString(R.string.gestures_nav), getString(R.string.gestures_nav_detail),
+                    prefs.getBoolean(GestureGuard.NAVIGATION, true),
+                    (button, checked) -> prefs.edit().putBoolean(GestureGuard.NAVIGATION, checked).apply());
+        }
+        ui.footer(g, getString(R.string.gestures_footer));
     }
 
     /** A card of rows, with a heading above it if one is given. */

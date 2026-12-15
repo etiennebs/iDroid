@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="gestures_title">iOS gestures</string>
+    <string name="gestures_shizuku">Shizuku</string>
+    <string name="gestures_shizuku_missing">Not installed. Tap to get Shizuku, then start it with Wireless debugging.</string>
+    <string name="gestures_shizuku_stopped">Installed but not running, or not reached yet. Tap to open Shizuku and start it.</string>
+    <string name="gestures_shizuku_permission">Running. Tap to allow iDroid to use it.</string>
+    <string name="gestures_shizuku_ready">Running and allowed</string>
+    <string name="gestures_guard">Keep Android\'s edge gestures off while iOS is in front</string>
+    <string name="gestures_guard_on">On: swipes at the edges go to iOS</string>
+    <string name="gestures_guard_off">Off: Android takes swipes from the top and bottom edges first</string>
+    <string name="gestures_shade">Top edge</string>
+    <string name="gestures_shade_detail">Notification shade and Quick Settings stay closed, so iOS gets Notification Center and Control Center</string>
+    <string name="gestures_nav">Bottom edge</string>
+    <string name="gestures_nav_detail">Android\'s Home and Recents gestures pause, so iOS gets Home and the App Switcher</string>
+    <string name="gestures_footer">Android\'s gestures come back as soon as iDroid leaves the screen, or when it closes or stops. Hold both volume keys for three seconds to get them back and go to Android\'s Home at any time. Locking the phone also restores them.</string>
+    <string name="gestures_suspended">Android gestures restored until you return to iDroid</string>
+</resources>

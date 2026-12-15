@@ -130,6 +130,7 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
+        GestureGuard.init(this);  // Android's edge gestures off while iOS is in front (Shizuku)
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
         if (Device.current(this).ios()) WifiLink.start(this);
@@ -560,10 +561,13 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
+        if (!isInPictureInPictureMode()) GestureGuard.foreground(this);
     }
 
     @Override
     protected void onPause() {
+        GestureGuard.background();
+        volumeHandler.removeCallbacks(emergencyExit);
         resumed = false;
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
@@ -579,6 +583,16 @@ public final class MainActivity extends Activity {
     // and volume up are let go, and nothing more is sent until both are up.
     private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
 
+    // Both volume keys held for three seconds with the gesture guard on: Android's gestures
+    // back, and Android's Home, whatever iOS is doing (the guard's emergency exit).
+    private final Runnable emergencyExit = () -> {
+        GestureGuard.suspend();
+        android.widget.Toast.makeText(this, R.string.gestures_suspended, android.widget.Toast.LENGTH_LONG).show();
+        startActivity(new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+    };
+
     private void volumeKey(boolean up, boolean down) {
         if (up) volUpHeld = down; else volDownHeld = down;
         if (chord) {
@@ -587,11 +601,13 @@ public final class MainActivity extends Activity {
                 link.key(PanelLink.USAGE_VOLUME_UP, false);
                 iosVolUp = false;
             }
+            if (!volUpHeld || !volDownHeld) volumeHandler.removeCallbacks(emergencyExit);
             if (!volUpHeld && !volDownHeld) chord = false;
             return;
         }
         if (down && volUpHeld && volDownHeld) {
             chord = true;
+            if (GestureGuard.enabled(this)) volumeHandler.postDelayed(emergencyExit, 3000);
             if (iosVolDown) link.key(PanelLink.USAGE_VOLUME_DOWN, false);
             iosVolDown = false;
             if (!iosVolUp) link.key(PanelLink.USAGE_VOLUME_UP, true);
@@ -797,6 +813,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        GestureGuard.background();
         if (Kernel.onEnd == end) Kernel.onEnd = null;
         if (mac && isFinishing()) MacExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);
         super.onDestroy();
