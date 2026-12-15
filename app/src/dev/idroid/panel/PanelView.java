@@ -142,6 +142,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int externalWidth, externalHeight;  // guarded by lock
     private boolean trackpadDrawn;     // guarded by lock
     private volatile boolean panelOn = true;
+    private boolean powerKnown;  // guarded by lock, until the first power report on this connection
     private BootStats stats;
     private long linkBaseline;
 
@@ -168,6 +169,44 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     // seen and when, and when the first after it came (0: none yet).
     private long readyAt, framesAtReady, framesSeen, lastFrameAt, firstFrameAt;
     private long linkFrames;           // guarded by lock: the ones the link brought
+    private long[] linkTimes;          // guarded by lock, only while the overlay is sampling
+
+    static final class PerformanceSnapshot {
+        final long displayFrames, linkFrames, connectedAt;
+        final boolean connected, powerKnown, panelOn;
+        final int requestedHz;
+
+        private PerformanceSnapshot(PanelView panel, long displayFrames) {
+            this.displayFrames = displayFrames;
+            linkFrames = panel.linkFrames;
+            connectedAt = panel.connectedAt;
+            connected = panel.connected;
+            powerKnown = panel.powerKnown;
+            panelOn = panel.panelOn;
+            requestedHz = powerKnown ? panel.requestedHz : 0;
+        }
+    }
+
+    PerformanceSnapshot performanceSnapshot(PerformanceStats stats) {
+        synchronized (lock) {
+            if (linkTimes == null) linkTimes = new long[PerformanceStats.HISTORY];
+            System.arraycopy(linkTimes, 0, stats.linkTimes, 0, linkTimes.length);
+            return new PerformanceSnapshot(this, DisplayLink.frameHistory(stats.displayTimes));
+        }
+    }
+
+    void stopPerformanceSampling() {
+        synchronized (lock) {
+            linkTimes = null;
+            DisplayLink.frameHistory(null);
+        }
+    }
+
+    private void recordLinkFrame() {  // lock held
+        if (linkTimes != null) linkTimes[(int) (linkFrames % linkTimes.length)] = System.nanoTime();
+        ++linkFrames;
+    }
+
     // The host pictures' size the rectangle was made for (0 where it is not made for them: the
     // link's frames, a watch, no link). Main thread's; the link's reads it and posts back.
     private volatile long laidOutSize;
@@ -995,19 +1034,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             synchronized (lock) {
                 hadFrame = frame != null;
                 frame = null;
-                ++linkFrames;
+                recordLinkFrame();
             }
             if (hadFrame) draw();
             return;
         }
         boolean resized = false;
         synchronized (lock) {
+            recordLinkFrame();
             if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
                 frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 resized = true;
             }
             frame.copyPixelsFromBuffer(pixels);
-            ++linkFrames;
         }
         if (resized) {
             int lw, lh;
@@ -1022,7 +1061,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void onPower(boolean on) {
-        panelOn = on;
+        synchronized (lock) {
+            panelOn = on;
+            powerKnown = true;
+        }
         placeLayer();
         draw();
         refreshControls();
@@ -1121,6 +1163,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             boolean wasUp = up(now);
             if (isConnected && stats != null) stats.connection(android.os.SystemClock.elapsedRealtime());
             connected = isConnected;
+            powerKnown = false;
             connectedAt = now;
             if (wasUp) downSince = now;
         }

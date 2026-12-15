@@ -93,6 +93,14 @@ final class BatteryLink {
 
     private volatile Intent lastIntent;
 
+    /** The phone's battery temperature in tenths of a degree Celsius, if reported. */
+    static synchronized Integer temperature() {
+        Intent i = instance == null ? null : instance.lastIntent;
+        if (i == null || !i.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) return null;
+        int value = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
+        return value == Integer.MIN_VALUE ? null : value;
+    }
+
     /** One reading, as kernel/hostlink.h says: the values Android gives, little-endian. */
     private void publish(Intent i) {
         lastIntent = i;
