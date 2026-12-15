@@ -134,8 +134,8 @@ jobs:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true' && inputs.ios_parts != 'release'
     # The project's own Mac; a fork (no such runner) uses GitHub's hosted macOS and the newest
-    # Xcode 27 installed there.
-    runs-on: ${{ github.repository == 'tiann/iDroid' && 'xcode-27' || 'macos-26' }}
+    # Xcode 27 installed there (macos-latest: whichever image GitHub has free).
+    runs-on: ${{ github.repository == 'tiann/iDroid' && 'xcode-27' || 'macos-latest' }}
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: ${{ github.repository == 'tiann/iDroid' && '/Applications/Xcode_27.2.app/Contents/Developer' || '' }}
