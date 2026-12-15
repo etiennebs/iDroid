@@ -29,5 +29,5 @@
     <string name="net_published">Given to iOS · IPv4 route: %1$s · DNS servers: %2$s</string>
     <string name="net_refresh">Refresh link</string>
     <string name="net_refreshed">Network details sent to iOS again</string>
-    <string name="net_refresh_none">Network link not running. Start iOS first.</string>
+    <string name="net_refresh_none">Could not send the network details. Start iOS and try again.</string>
 </resources>

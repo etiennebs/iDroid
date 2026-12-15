@@ -94,11 +94,7 @@ final class NetworkCheck {
         }
         AlertDialog.Builder dialog = new AlertDialog.Builder(a).setTitle(R.string.net_check)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setNeutralButton(R.string.net_refresh, (d, w) -> {
-                    boolean done = NetworkLink.republish(a);
-                    android.widget.Toast.makeText(a, done ? R.string.net_refreshed : R.string.net_refresh_none,
-                            android.widget.Toast.LENGTH_SHORT).show();
-                });
+                .setNeutralButton(R.string.net_refresh, (d, w) -> refresh(a.getApplicationContext()));
         if (current != null && current.device == device) {
             dialog.setMessage(a.getString(R.string.net_previous, current.unseen)).show();
             current = null;
@@ -110,6 +106,15 @@ final class NetworkCheck {
         }
         dialog.setMessage(host(a) + a.getString(R.string.net_consent, device.system))
                 .setPositiveButton(R.string.net_run, (d, w) -> run(a, device)).show();
+    }
+
+    // Off the main thread: it reads the network interfaces and writes two files.
+    private static void refresh(Context app) {
+        new Thread(() -> {
+            boolean done = NetworkLink.republish(app);
+            new Handler(Looper.getMainLooper()).post(() -> android.widget.Toast.makeText(app,
+                    done ? R.string.net_refreshed : R.string.net_refresh_none, android.widget.Toast.LENGTH_SHORT).show());
+        }, "network refresh").start();
     }
 
     private void observe(Activity a) {
