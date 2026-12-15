@@ -81,14 +81,24 @@ jobs:
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: xcode-27
-    timeout-minutes: 30
+    # The project's own Mac; a fork (no such runner) uses GitHub's hosted macOS and the newest
+    # Xcode 27 installed there.
+    runs-on: ${{ github.repository == 'tiann/iDroid' && 'xcode-27' || 'macos-26' }}
+    timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: ${{ github.repository == 'tiann/iDroid' && '/Applications/Xcode_27.2.app/Contents/Developer' || '' }}
     steps:
       - uses: actions/checkout@v7
       - name: Xcode
-        run: xcrun --sdk iphoneos --show-sdk-version
+        run: |
+          if [ -z "$DEVELOPER_DIR" ]; then
+            ls -d /Applications/Xcode*.app || true
+            X=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+            [ -n "$X" ] || { echo "::error::no Xcode 27 on this runner image"; exit 1; }
+            echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=$X/Contents/Developer
+          fi
+          xcrun --sdk iphoneos --show-sdk-version
 
       # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
       # themselves as well, so that a change to guest/ does not build them again.
