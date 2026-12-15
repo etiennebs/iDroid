@@ -23,6 +23,10 @@ public final class ShizukuProvider extends ContentProvider {
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
         if (!"sendBinder".equals(method) || extras == null) return null;
+        // Root, system or shell only (Shizuku's server runs as root or shell), on top of the
+        // manifest's permission.
+        int uid = android.os.Binder.getCallingUid();
+        if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != 2000) return null;  // 2000: shell
         extras.setClassLoader(BinderContainer.class.getClassLoader());
         BinderContainer container = extras.getParcelable(EXTRA_BINDER);
         if (container != null && container.binder != null) ShizukuLink.onBinder(container.binder, getContext());

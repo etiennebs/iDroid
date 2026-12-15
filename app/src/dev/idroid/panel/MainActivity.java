@@ -515,6 +515,8 @@ public final class MainActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
+        if (small) GestureGuard.background();  // Android's gestures for the rest of the screen
+        else if (resumed) GestureGuard.foreground(this, false);
         if (panel == null) return;
         if (quickActions != null) quickActions.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
@@ -561,7 +563,7 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
-        if (!isInPictureInPictureMode()) GestureGuard.foreground(this);
+        if (!isInPictureInPictureMode()) GestureGuard.foreground(this, true);
     }
 
     @Override
@@ -582,6 +584,15 @@ public final class MainActivity extends Activity {
     // be the emergency slider) and the side button pressed; as either comes up, the side button
     // and volume up are let go, and nothing more is sent until both are up.
     private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
+
+    // From Android 10 several activities can be resumed at once (multi-window, a floating
+    // window); only the top one has the touches, so the guard follows that, not onPause alone.
+    @Override
+    public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        if (top && !isInPictureInPictureMode()) GestureGuard.foreground(this, false);
+        else GestureGuard.background();
+    }
 
     // Both volume keys held for three seconds with the gesture guard on: Android's gestures
     // back, and Android's Home, whatever iOS is doing (the guard's emergency exit).
