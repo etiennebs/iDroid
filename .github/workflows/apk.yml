@@ -350,6 +350,17 @@ jobs:
             echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
           fi
 
+      # A fork has none of the project's tags (the version comes from them) and cannot sign with
+      # its key: fetch the tags read-only, mark the version, and give the app an ID of its own so
+      # it installs beside the official app instead of failing to install over it.
+      - name: Fork build identity
+        if: github.repository != 'tiann/iDroid'
+        run: |
+          git fetch -q --no-tags https://github.com/tiann/iDroid.git 'refs/tags/v*:refs/tags/v*'
+          echo "VERSION_NAME=$(git describe --tags --match 'v[0-9]*' | sed 's/^v//')-custom" >> "$GITHUB_ENV"
+          echo "IDROID_APP_ID=${{ vars.IDROID_APP_ID || 'dev.idroid.panel.custom' }}" >> "$GITHUB_ENV"
+          echo "IDROID_APP_LABEL=${{ vars.IDROID_APP_LABEL || 'iDroid S25' }}" >> "$GITHUB_ENV"
+
       - name: APK
         id: apk
         run: |
