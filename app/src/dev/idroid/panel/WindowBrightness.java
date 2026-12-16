@@ -33,8 +33,19 @@ final class WindowBrightness {
         return prefs.getBoolean(FOLLOW, !prefs.contains(KEY));
     }
 
+    /**
+     * Whether iOS's own brightness slider (Control Center, Settings > Display) sets this window's
+     * brightness. On unless the user turned it off: with it off, the slider moved and nothing
+     * happened, which read as broken; the window is all the slider ever changes (no
+     * WRITE_SETTINGS), and leaving iDroid gives Android's brightness back.
+     */
+    static boolean followsGuest(SharedPreferences prefs) {
+        return prefs.getBoolean(GUEST, true);
+    }
+
     static void apply(Activity a, int guest) {
-        if (guest >= 0 && prefs(a).getBoolean(GUEST, false) && Device.current(a) == Device.PHONE)
+        // iPhone and iPad: both publish the slider through their backlight service (fwprep).
+        if (guest >= 0 && followsGuest(prefs(a)) && Device.current(a).ios())
             set(a.getWindow(), guest);
         else apply(a);
     }

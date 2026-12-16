@@ -371,6 +371,13 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
+        if (current.ios()) {
+            // GestureLock: pinning keeps the top and bottom swipes in iOS (#87).
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            ui.switchRow(g, getString(R.string.settings_gesture_pin), getString(R.string.settings_gesture_pin_detail),
+                    prefs.getBoolean(GestureLock.PIN, true),
+                    (button, checked) -> prefs.edit().putBoolean(GestureLock.PIN, checked).apply());
+        }
         if (current == Device.PAD) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             boolean on = prefs.getBoolean(PanelView.PAD_ZOOM, true);
@@ -423,10 +430,10 @@ public final class SettingsActivity extends Activity {
         bar.leftMargin = bar.rightMargin = dp(16);
         bar.bottomMargin = dp(12);
         g.addView(brightness, bar);
-        if (current == Device.PHONE) {
+        if (current.ios()) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             ui.switchRow(g, getString(R.string.panel_guest), getString(R.string.panel_guest_detail),
-                    prefs.getBoolean(WindowBrightness.GUEST, false),
+                    WindowBrightness.followsGuest(prefs),
                     (button, checked) -> prefs.edit().putBoolean(WindowBrightness.GUEST, checked).apply());
         }
         if (current == Device.MAC) {

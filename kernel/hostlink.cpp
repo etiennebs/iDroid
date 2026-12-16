@@ -102,6 +102,10 @@ struct PanelClient {
 };
 std::atomic<InputSink> g_sink{nullptr};
 std::atomic<bool> g_started{false};
+// Clients of the panel link connected now, and whether this process listens for them: the
+// display's swaps are paced down while a listening process has none (unwatched()).
+std::atomic<int> g_viewers{0};
+std::atomic<pid_t> g_listening{0};  // the process whose listener runs (a fork copies this)
 
 bool write_all(int fd, const void* p, size_t n) {
   const uint8_t* b = static_cast<const uint8_t*>(p);
@@ -288,6 +292,11 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
 void* serve_client(void* arg) {
   PanelClient client{static_cast<int>(reinterpret_cast<intptr_t>(arg))};
   const int fd = client.fd;
+  // Counted for as long as this thread serves it, whatever ends it.
+  struct Viewer {
+    Viewer() { g_viewers.fetch_add(1); }
+    ~Viewer() { g_viewers.fetch_sub(1); }
+  } viewer;
   pthread_mutex_lock(&g_lock);
   uint32_t seen = g_changes - 1;  // the picture as it is counts as a change
   uint32_t seen_host = g_host_changes;
@@ -466,6 +475,7 @@ void* listen_main(void*) {
   if (ls_unix >= 0) logf("ikernel: panel link on %s", g_panel_socket);
   const int ls_tcp = g_port > 0 ? listen_tcp(g_port, 4, "panel") : -1;
   if (ls_unix < 0 && ls_tcp < 0) return nullptr;
+  g_listening = getpid();
   while (true) {
     pollfd fds[2] = {{ls_unix, POLLIN, 0}, {ls_tcp, POLLIN, 0}};
     if (poll(fds, 2, -1) < 0) {
@@ -491,6 +501,7 @@ void* listen_main(void*) {
       pthread_detach(thread);
     }
   }
+  g_listening = 0;
   if (ls_unix >= 0) close(ls_unix);
   if (ls_tcp >= 0) close(ls_tcp);
   return nullptr;
@@ -583,6 +594,7 @@ void* battery_main(void*) {
 // ---- Wi-Fi ----
 
 constexpr uint32_t kWifiMagic = 0x46574449;  // 'IDWF'
+constexpr uint32_t kWifiScanMagic = 0x53574449;  // 'IDWS'
 std::mutex g_wifi_fds_lock;
 int g_wifi_listener = -1;
 int g_wifi_client = -1;
@@ -594,22 +606,81 @@ bool valid_wifi_report(const wifi::Report& r) {
          r.security <= wifi::kSecEap;
 }
 
-void read_wifi_client(int fd) {
-  uint8_t record[4 + sizeof(wifi::Report)];
-  size_t have = 0;
-  while (true) {
-    ssize_t r = recv(fd, record + have, sizeof record - have, 0);
+// Reads exactly n bytes; false at the end of the stream or on an error.
+bool recv_exact(int fd, void* dst, size_t n) {
+  auto* p = static_cast<uint8_t*>(dst);
+  while (n) {
+    ssize_t r = recv(fd, p, n, 0);
     if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) break;
-    have += static_cast<size_t>(r);
-    if (have < sizeof record) continue;
-    have = 0;
+    if (r <= 0) return false;
+    p += r;
+    n -= static_cast<size_t>(r);
+  }
+  return true;
+}
+
+// Two records share the link, each led by its magic: 'IDWF' and a wifi::Report (the live
+// state), and 'IDWS', a u32 count and that many wifi::ScanEntry (the networks nearby).
+void read_wifi_client(int fd) {
+  while (true) {
     uint32_t magic;
-    memcpy(&magic, record, 4);
-    if (magic != kWifiMagic) break;
-    wifi::Report reading;
-    memcpy(&reading, record + 4, sizeof reading);
-    if (valid_wifi_report(reading)) wifi::report(reading);
+    if (!recv_exact(fd, &magic, 4)) break;
+    if (magic == kWifiMagic) {
+      wifi::Report reading;
+      if (!recv_exact(fd, &reading, sizeof reading)) break;
+      if (valid_wifi_report(reading)) wifi::report(reading);
+    } else if (magic == kWifiScanMagic) {
+      uint32_t count;
+      if (!recv_exact(fd, &count, 4) || count > wifi::kMaxScanEntries) break;
+      wifi::ScanEntry entries[wifi::kMaxScanEntries];
+      if (count && !recv_exact(fd, entries, count * sizeof(wifi::ScanEntry))) break;
+      wifi::report_scan(entries, count);
+    } else {
+      break;
+    }
+  }
+}
+
+// Sends iOS's requests to the app as 40-byte records: 'IDWJ', the SSID's length (u32) and the
+// SSID (32 bytes), for a request to join another network (wifi::join_request); 'IDWR' and
+// zeros for a scan iOS made (wifi::scan_generation), after which the app has Android scan.
+constexpr uint32_t kWifiJoinMagic = 0x4a574449;  // 'IDWJ'
+constexpr uint32_t kWifiRescanMagic = 0x52574449;  // 'IDWR'
+
+void send_wifi_record(const uint8_t (&rec)[40]) {
+  std::lock_guard<std::mutex> hold(g_wifi_fds_lock);
+  if (g_wifi_client >= 0) send(g_wifi_client, rec, sizeof rec, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+void* wifi_join_watch(void*) {
+  std::atomic<uint32_t>* host = wifi::host_generation();
+  std::atomic<uint32_t>* join = wifi::join_generation();
+  std::atomic<uint32_t>* scan = wifi::scan_generation();
+  if (!host || !join || !scan) return nullptr;
+  uint32_t seen = host->load(std::memory_order_acquire);
+  uint32_t joins = join->load(std::memory_order_acquire);
+  uint32_t scans = scan->load(std::memory_order_acquire);
+  while (true) {
+    shm::wait(host, seen, -1);
+    const uint32_t now = host->load(std::memory_order_acquire);
+    if (now == seen) continue;
+    seen = now;
+    const uint32_t j = join->load(std::memory_order_acquire);
+    if (j != joins) {
+      joins = j;
+      uint8_t rec[40] = {};
+      memcpy(rec, &kWifiJoinMagic, 4);
+      const uint32_t n = wifi::join_request(rec + 8);
+      memcpy(rec + 4, &n, 4);
+      if (n) send_wifi_record(rec);
+    }
+    const uint32_t sc = scan->load(std::memory_order_acquire);
+    if (sc != scans) {
+      scans = sc;
+      uint8_t rec[40] = {};
+      memcpy(rec, &kWifiRescanMagic, 4);
+      send_wifi_record(rec);
+    }
   }
 }
 
@@ -1181,6 +1252,9 @@ bool serve_wifi(const char* path) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   g_wifi_listener = fd;
   int err = create_host_thread(&t, &attr, wifi_main, nullptr);
+  pthread_t jt;
+  if (err == 0 && create_host_thread(&jt, &attr, wifi_join_watch, nullptr) != 0)
+    logf("ikernel: wifi link: cannot watch join requests");
   pthread_attr_destroy(&attr);
   if (err != 0) {
     logf("ikernel: wifi link: cannot start listener: errno %d", err);
@@ -1441,6 +1515,8 @@ void set_scanout(bool (*lock)(Picture*), void (*unlock)()) {
   g_scanout_lock.store(lock);
   g_scanout_unlock.store(unlock);
 }
+
+bool unwatched() { return served() && g_listening.load() == getpid() && g_viewers.load() == 0; }
 
 void changed(bool shown_by_host) {
   if (!served()) return;

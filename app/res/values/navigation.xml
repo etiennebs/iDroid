@@ -22,4 +22,10 @@
     <string name="nav_back">Back</string>
     <string name="nav_switcher">App Switcher</string>
     <string name="nav_output">Android media output</string>
+    <!-- GestureLock: both volume buttons held for 3 seconds switch who the screen's edges belong to. -->
+    <string name="gestures_android">Android controls on. Hold both volume buttons for 3 seconds to give the screen\'s edges back to iOS.</string>
+    <string name="gestures_ios">iOS controls on. Hold both volume buttons for 3 seconds for Android\'s controls.</string>
+    <string name="settings_gesture_pin">Keep swipes in iOS</string>
+    <string name="settings_gesture_pin_detail">Pins iDroid while iOS runs, so the notification shade and Android\'s Home gesture leave iOS\'s swipes alone. Hold both volume buttons for 3 seconds to switch to Android\'s controls and back.</string>
+    <string name="settings_gesture_pin_help">Android asks once to pin iDroid each time iOS starts. While pinned, swipes from the top and bottom edges reach iOS\'s Control Center, Notification Center and Home. Hold both volume buttons for 3 seconds to switch to Android\'s controls (system bars shown, Back leaves the app); hold them again to switch back. Android\'s own way out of pinning also works.</string>
 </resources>

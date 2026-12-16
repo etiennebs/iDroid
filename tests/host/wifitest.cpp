@@ -5,7 +5,10 @@
 // 1. Unix socket report ingestion and validation (including security bounds).
 // 2. Apple80211 ioctls: STATE, ASSOCIATE_RESULT, RSSI dBm unit, RSSI_BOUNDS,
 //    channel-filtered SCAN_REQ/SCAN_RESULT, and Open/Unknown vs WPA2/WPA3 security.
-// 3. PF_SYSTEM SYSPROTO_EVENT delivery: host power transitions, 0x21c-byte ASSOC_DONE,
+// 3. Nearby networks ('IDWS' records): SCAN_RESULT lists the associated network, then the
+//    scan's others on the requested channels; an ASSOCIATE for one of them is handed to the
+//    host only while associated elsewhere.
+// 4. PF_SYSTEM SYSPROTO_EVENT delivery: host power transitions, 0x21c-byte ASSOC_DONE,
 //    data-link "en" unit 0, effective en0 IPv4 transitions (VPN/handover), and Wi-Fi
 //    loss with cellular active.
 #include <arpa/inet.h>
@@ -474,6 +477,152 @@ void test_events_and_handover() {
   close(fd_inet);
 }
 
+wifi::ScanEntry make_entry(const char* ssid, uint8_t sec, uint32_t freq, int32_t rssi, uint8_t last) {
+  wifi::ScanEntry e{};
+  e.rssi = rssi;
+  e.frequency = freq;
+  e.ssid_len = static_cast<uint8_t>(strlen(ssid));
+  memcpy(e.ssid, ssid, e.ssid_len);
+  const uint8_t bssid[6] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, last};
+  memcpy(e.bssid, bssid, 6);
+  e.security = sec;
+  return e;
+}
+
+std::string scan_ssid(const std::vector<uint8_t>& res) {
+  return std::string(reinterpret_cast<const char*>(res.data() + 0x61), res[0x60]);
+}
+
+void test_nearby_networks() {
+  // Associated to "Home" on 5240 MHz (channel 48); the scan sees Home's own BSSID, which is
+  // not listed twice, and three others.
+  wifi::report(make_report("Home", wifi::kSecWpa2Psk, 5240, htonl(0xc0a80132u)));
+  wifi::ScanEntry e[5] = {
+      make_entry("Home", wifi::kSecWpa2Psk, 5240, -40, 0),
+      make_entry("Cafe", wifi::kSecOpen, 2437, -60, 1),
+      make_entry("Office", wifi::kSecWpa3Sae, 5180, -70, 2),
+      make_entry("Lab", wifi::kSecEap, 2412, -80, 3),
+      make_entry("Home", wifi::kSecWpa2Psk, 2437, -50, 4),  // Home's other band: not a second row
+  };
+  memcpy(e[0].bssid, (const uint8_t[]){0x02, 0xd2, 0x7a, 0x11, 0x22, 0x33}, 6);
+
+  int pair[2];
+  check(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0, "scan socketpair");
+  std::thread reader([fd = pair[0]]() {
+    hostlink::serve_wifi_client(fd);
+    close(fd);
+  });
+  std::vector<uint8_t> pkt(8 + sizeof e);
+  const uint32_t magic = 0x53574449u, count = 5;
+  memcpy(pkt.data(), &magic, 4);
+  memcpy(pkt.data() + 4, &count, 4);
+  memcpy(pkt.data() + 8, e, sizeof e);
+  check(send(pair[1], pkt.data(), pkt.size(), 0) == static_cast<ssize_t>(pkt.size()), "send IDWS");
+  // A live report after the scan on the same link still goes through.
+  check(send_framed_report(pair[1], make_report("Home", wifi::kSecWpa2Psk, 5240, htonl(0xc0a80132u))),
+        "send IDWF after IDWS");
+  close(pair[1]);
+  reader.join();
+
+  // Every channel: Home (associated) first, then Cafe, Office, Lab, then EIO.
+  std::vector<uint8_t> res(2280, 0);
+  const uint32_t scans_before = wifi::scan_generation()->load();
+  check(!a80211_set(86, nullptr, 0).err, "SCAN_REQ_MULTIPLE accepted");
+  check(wifi::scan_generation()->load() == scans_before + 1, "a SCAN_REQ asks the host to scan afresh");
+  std::vector<std::string> seen;
+  for (int i = 0; i < 8; ++i) {
+    std::fill(res.begin(), res.end(), 0);
+    if (a80211_get(11, res.data(), static_cast<uint32_t>(res.size())).err) break;
+    seen.push_back(scan_ssid(res));
+  }
+  check(seen.size() == 4 && seen[0] == "Home" && seen[1] == "Cafe" && seen[2] == "Office" &&
+            seen[3] == "Lab",
+        "SCAN_RESULT lists the associated network, then the nearby ones, once each");
+
+  // Office is WPA3: Privacy and an SAE RSN element; Cafe is open.
+  check(!a80211_set(86, nullptr, 0).err, "second SCAN_REQ_MULTIPLE accepted");
+  for (int i = 0; i < 3; ++i) {
+    std::fill(res.begin(), res.end(), 0);
+    a80211_get(11, res.data(), static_cast<uint32_t>(res.size()));
+  }
+  uint16_t cap = 0, ie_len = 0;
+  uint8_t akm = 0;
+  memcpy(&cap, res.data() + 0x1a, 2);
+  memcpy(&ie_len, res.data() + 0x8a, 2);
+  check(scan_ssid(res) == "Office" && (cap & 0x0010) && has_ie(res.data() + 0x8c, ie_len, 48, &akm) &&
+            akm == 8,
+        "a nearby WPA3 network carries Privacy and an SAE RSN element");
+
+  // Only the 2.4 GHz channels 6 and 1: Cafe and Lab.
+  std::vector<uint8_t> req(0x48 + 2 * sizeof(A80211Channel), 0);
+  const uint32_t n = 2;
+  memcpy(req.data() + 0x44, &n, 4);
+  const A80211Channel chs[2] = {{1, 6, 0}, {1, 1, 0}};
+  memcpy(req.data() + 0x48, chs, sizeof chs);
+  check(!a80211_set(10, req.data(), static_cast<uint32_t>(req.size())).err, "SCAN_REQ 2.4 GHz");
+  seen.clear();
+  for (int i = 0; i < 8; ++i) {
+    std::fill(res.begin(), res.end(), 0);
+    if (a80211_get(11, res.data(), static_cast<uint32_t>(res.size())).err) break;
+    seen.push_back(scan_ssid(res));
+  }
+  check(seen.size() == 2 && seen[0] == "Cafe" && seen[1] == "Lab",
+        "SCAN_RESULT filters the nearby networks by the requested channels");
+
+  // ASSOCIATE "Cafe" while on Home: handed to the host, as an 'IDWJ' record on the link.
+  std::atomic<uint32_t>* gen = wifi::join_generation();
+  check(gen != nullptr, "join generation exists");
+  const uint32_t before = gen->load();
+  std::vector<uint8_t> assoc(0x100, 0);
+  const uint32_t cafe_len = 4;
+  memcpy(assoc.data() + 12, &cafe_len, 4);
+  memcpy(assoc.data() + 16, "Cafe", 4);
+  check(!a80211_set(20, assoc.data(), static_cast<uint32_t>(assoc.size())).err, "ASSOCIATE Cafe");
+  uint8_t got[32] = {};
+  check(gen->load() == before + 1 && wifi::join_request(got) == 4 && memcmp(got, "Cafe", 4) == 0,
+        "ASSOCIATE for a nearby network is handed to the host");
+
+  // The current network, an unknown one, or any while not associated: nothing handed over.
+  const uint32_t home_len = 4;
+  memcpy(assoc.data() + 12, &home_len, 4);
+  memcpy(assoc.data() + 16, "Home", 4);
+  a80211_set(20, assoc.data(), static_cast<uint32_t>(assoc.size()));
+  const uint32_t nowhere_len = 7;
+  memcpy(assoc.data() + 12, &nowhere_len, 4);
+  memcpy(assoc.data() + 16, "Nowhere", 7);
+  a80211_set(20, assoc.data(), static_cast<uint32_t>(assoc.size()));
+  check(gen->load() == before + 1, "ASSOCIATE for the current or an unknown network stays here");
+  wifi::Report idle = make_report("Home", wifi::kSecWpa2Psk, 5240, htonl(0xc0a80132u));
+  idle.associated = 0;
+  wifi::report(idle);
+  memcpy(assoc.data() + 12, &cafe_len, 4);
+  memcpy(assoc.data() + 16, "Cafe", 4);
+  check(a80211_set(20, assoc.data(), static_cast<uint32_t>(assoc.size())).err == darwin::ENXIO_,
+        "iOS's auto-join to a scanned network fails at once while Android is on none");
+  check(gen->load() == before + 1, "iOS's auto-join while not associated opens no picker");
+
+  // A count over the limit ends the link, and the list stays as it was.
+  {
+    int sp[2];
+    check(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0, "bad-count socketpair");
+    std::thread rd([fd = sp[0]]() {
+      hostlink::serve_wifi_client(fd);
+      close(fd);
+    });
+    const uint32_t bad[2] = {0x53574449u, wifi::kMaxScanEntries + 1};
+    check(send(sp[1], bad, sizeof bad, 0) == static_cast<ssize_t>(sizeof bad), "send oversized IDWS");
+    rd.join();  // returns without the socket being closed from this end
+    close(sp[1]);
+  }
+
+  // Wi-Fi off: no networks at all.
+  wifi::Report off{};
+  wifi::report(off);
+  check(!a80211_set(86, nullptr, 0).err && a80211_get(11, res.data(), static_cast<uint32_t>(res.size())).err == darwin::EIO_,
+        "no nearby networks while Wi-Fi is off");
+  wifi::report(make_report("Home", wifi::kSecWpa2Psk, 5240, htonl(0xc0a80132u)));
+}
+
 }  // namespace
 
 int main() {
@@ -484,6 +633,7 @@ int main() {
 
   test_socket_and_security();
   test_events_and_handover();
+  test_nearby_networks();
 
   if (g_failures) {
     fprintf(stderr, "wifitest: %d failure(s)\n", g_failures);

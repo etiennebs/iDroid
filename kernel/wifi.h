@@ -5,6 +5,7 @@
 // over --wifi-socket; ikernel keeps the latest snapshot in the shared arena so
 // wifid, configd, and SpringBoard observe the same state.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -41,6 +42,21 @@ struct Report {
 };
 static_assert(sizeof(Report) == 84);
 
+// One access point from Android's last Wi-Fi scan (WifiManager.getScanResults), carried in an
+// 'IDWS' record on the Wi-Fi host link: u32 magic, u32 count, then count entries. iOS's
+// Settings lists these as the networks nearby (wifid reads them back through SCAN_RESULT).
+struct ScanEntry {
+  int32_t rssi;         // dBm
+  uint32_t frequency;   // MHz
+  uint8_t ssid_len;     // 1..32 (hidden networks are not sent)
+  uint8_t ssid[32];
+  uint8_t bssid[6];
+  uint8_t security;     // Security enum value
+  uint8_t reserved[4];
+};
+static_assert(sizeof(ScanEntry) == 52);
+inline constexpr uint32_t kMaxScanEntries = 48;
+
 inline constexpr uint8_t kEn0Mac[6] = {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01};
 
 // Allocates shared arena state; call once before the first fork.
@@ -55,6 +71,20 @@ bool wait_for_report();
 
 // Updates the shared Wi-Fi state and emits Darwin kernel events on transitions.
 void report(const Report& r);
+
+// Replaces the list of nearby networks from the host's latest scan (count <= kMaxScanEntries).
+void report_scan(const ScanEntry* entries, uint32_t count);
+
+// iOS asking to join a network other than the one Android is on (an ASSOCIATE naming a
+// network of Android's last scan). Only Android can join it: the host link's watcher sends each
+// request to the app, which opens Android's Wi-Fi picker. join_generation() counts the requests;
+// join_request() copies the latest one's SSID and returns its length (0 if none).
+std::atomic<uint32_t>* join_generation();
+uint32_t join_request(uint8_t ssid[32]);
+// iOS scanning (each SCAN_REQ): the host scans afresh, so the next list is current.
+std::atomic<uint32_t>* scan_generation();
+// Changes with either of the two: what the host link's watcher waits on.
+std::atomic<uint32_t>* host_generation();
 
 // Copies the latest Wi-Fi snapshot (returns a sensible fallback if no report arrived yet).
 void current(Report* out);

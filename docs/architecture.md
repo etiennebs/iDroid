@@ -140,8 +140,9 @@ and the phone's code patches (chosen by the cache's UUID; the functions are the 
   tree's `backlight` node where the node has an LCD's current table, with the brightness
   range and calibration from the tree's own product values. The phone publishes the same
   virtual control on its OLED panel so CoreBrightness can track the slider. The last word
-  of IDPW carries its 16.16 position plus one (zero means unavailable). An opt-in setting
-  applies it to the iDroid window only, leaving Android system brightness alone.
+  of IDPW carries its 16.16 position plus one (zero means unavailable). A setting (on by
+  default, iPhone and iPad) applies it to the iDroid window only, leaving Android system
+  brightness alone.
 
 From the shell, boot an iPad's root with `ikernel` itself, as the app does:
 
@@ -331,7 +332,9 @@ and malformed names. A standalone guest does not run the system daemons.
   on the phone (#1521) and may be taken by another (#114). Frames (when the picture
   changes, at most 30 FPS on the CPU path), panel power state and the motion sensors' rates
   go out; touches, button events and sensor samples come in. Serves multiple clients
-  simultaneously.
+  simultaneously. While the serving process has no client (the app is behind another app or
+  Android's screen is off), the display's swaps are paced to 10 a second (`pace_unwatched` in
+  `kernel/iokit.cpp`; `IDROID_PACE_UNWATCHED=0` in ikernel's environment turns this off).
 - **Audio link.** A second socket: `--audio-socket` (`files/audio.sock`), or TCP on the
   port after the panel's (`127.0.0.1:27043`). The driver in iOS's audio server
   (`guest/audio/idroid_audio.c`: an `AudioServerPlugIn` exposing an output device named

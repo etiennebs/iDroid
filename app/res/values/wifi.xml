@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- Toast over Android's Wi-Fi picker, opened when iOS's Settings asks to join a network
+         Android is not on (WifiLink). %1$s is the network's name. -->
+    <string name="wifi_join_in_android">Choose “%1$s” here: iOS uses Android’s Wi-Fi connection</string>
+</resources>

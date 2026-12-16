@@ -301,7 +301,17 @@ final class AudioLink {
         }
     }
 
+    // When iOS last sent sound to the speaker (uptime ms): a video or music keeps the screen on
+    // past Android's timeout (PanelView.checkScreenIdle), as iOS keeps it on while one plays.
+    private static volatile long lastPlayMs = -1;
+
+    static boolean playedWithin(long ms) {
+        long t = lastPlayMs;
+        return t >= 0 && android.os.SystemClock.uptimeMillis() - t < ms;
+    }
+
     private static int writeFully(AudioTrack track, byte[] samples, int length) throws IOException {
+        lastPlayMs = android.os.SystemClock.uptimeMillis();
         int offset = 0;
         while (offset < length) {
             int n = track.write(samples, offset, length - offset);

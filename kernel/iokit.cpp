@@ -1720,6 +1720,43 @@ uint64_t frames_now_ns() {
 }
 uint64_t frames_now_ms() { return frames_now_ns() / 1000000; }
 
+// While nobody can see the panel (no client on the panel link this process serves: the app
+// is behind another one, or Android's screen went off), swaps are shown at most
+// kUnwatchedFps times a second. An iPhone's display that is off draws nothing; iOS here is
+// never told its display went off (the app has no lock screen to put up), so a game or a
+// video left in front kept drawing every refresh for nobody, at 60-120 Hz, on the phone's
+// GPU and CPU. Holding each swap back holds back the compositor, whose next frames wait for
+// the surfaces these swaps release, and with it the apps that draw into its layers. A swap
+// is never dropped, only late; a client that connects ends the pacing within one step.
+constexpr uint64_t kUnwatchedFps = 10;
+constexpr uint64_t kUnwatchedGapNs = 1000000000ull / kUnwatchedFps;
+std::atomic<uint64_t> g_unwatched_last_ns{0};
+
+void pace_unwatched() {
+  // IDROID_PACE_UNWATCHED=0 in ikernel's environment: every swap at full rate regardless
+  // (a headless measurement with nobody on the panel link).
+  static const bool enabled = [] {
+    const char* v = getenv("IDROID_PACE_UNWATCHED");
+    return !v || strcmp(v, "0") != 0;
+  }();
+  if (!enabled || !hostlink::unwatched()) {
+    g_unwatched_last_ns.store(0, std::memory_order_relaxed);
+    return;
+  }
+  const uint64_t last = g_unwatched_last_ns.load(std::memory_order_relaxed);
+  if (!last) ILOG(kFrames, "framebuffer: no one shows the panel, swaps paced to %llu a second",
+                  (unsigned long long)kUnwatchedFps);
+  uint64_t now = frames_now_ns();
+  // Short steps, so a client that comes back is not kept waiting for the whole gap.
+  while (last && now - last < kUnwatchedGapNs && hostlink::unwatched()) {
+    const uint64_t left = std::min<uint64_t>(kUnwatchedGapNs - (now - last), 20000000ull);
+    struct timespec ts = {0, static_cast<long>(left)};
+    nanosleep(&ts, nullptr);
+    now = frames_now_ns();
+  }
+  g_unwatched_last_ns.store(now, std::memory_order_relaxed);
+}
+
 // --log frames: once a second while swaps come, how many were shown, and how long they stood
 // behind the swaps before them and then waited for their pictures (mean and longest).
 void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
@@ -1780,6 +1817,7 @@ void* show_swaps(void*) {
       if (g_front_on_host.exchange(false)) gpu::present_surface(0);
       continue;
     }
+    pace_unwatched();
     const bool trace_frames = log_on(Log::kFrames);
     const uint64_t taken_ms = trace_frames ? frames_now_ms() : 0;
     const bool composed = Composer::composes(swap);
@@ -1847,6 +1885,7 @@ void swap_end(Swap swap) {
     // frame_hint gets queued_ns, and swaps_blank() works.
     if (swap.waits.empty() && swap.signals.empty() && (!gpu::present() || gpu::kept_from_here())) {
       hold.unlock();
+      pace_unwatched();  // the CPU's path: the compositor's own thread waits here
       if (uint32_t shown = g_composer.shown(swap)) present(swap.id, shown);
       return;
     }

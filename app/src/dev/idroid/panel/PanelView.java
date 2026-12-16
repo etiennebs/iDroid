@@ -206,6 +206,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int exclusionWidth, exclusionHeight;  // main thread: last bounds sent to gesture exclusion
     private float exclusionDensity;
     private boolean exclusionActive;   // main thread: whether non-empty exclusion rects are applied
+    private boolean exclusionAllowed = true;  // main thread: false while Android's controls are on (GestureLock)
+    private Runnable onControls;       // main thread: told when showsIos() changes
+    private boolean toldShowsIos;      // main thread: what onControls was last told of
     private final AtomicBoolean controlsRefreshQueued = new AtomicBoolean();
     private final Runnable controlsRefresh = () -> {
         controlsRefreshQueued.set(false);
@@ -499,11 +502,36 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void updateControls() {
         if (zoomButton != null) zoomButton.setVisibility(!failed && showsIos() ? VISIBLE : INVISIBLE);
         if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(getWidth(), getHeight());
+        // Only a change is told: this runs with each frame drawn.
+        boolean shows = showsIos();
+        Runnable told = onControls;
+        if (told != null && shows != toldShowsIos) {
+            toldShowsIos = shows;
+            told.run();
+        }
+    }
+
+    /**
+     * Told on the main thread each time whether iOS is showing changes (it came, its screen went
+     * off, the link was lost): GestureLock asks to pin once iOS is there.
+     */
+    void onControls(Runnable r) {
+        onControls = r;
+    }
+
+    /**
+     * Whether the left edge's middle is kept from Android's Back for iOS. Off while Android's
+     * controls are on (GestureLock): then Back is Android's along the whole edge.
+     */
+    void setGestureExclusionAllowed(boolean allowed) {
+        if (exclusionAllowed == allowed) return;
+        exclusionAllowed = allowed;
+        if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(getWidth(), getHeight());
     }
 
     /** Both the zoom button and the gesture exclusion area follow panel visibility on the main thread. */
     private void refreshControls() {
-        if (zoomButton == null && Build.VERSION.SDK_INT < 29) return;
+        if (zoomButton == null && Build.VERSION.SDK_INT < 29 && onControls == null) return;
         if (Looper.myLooper() == Looper.getMainLooper()) {
             updateControls();
         } else if (controlsRefreshQueued.compareAndSet(false, true)) {
@@ -518,11 +546,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * Android along its whole length: a back from it is iOS's Home (MainActivity), which a strip
      * of the edge where it did nothing would make hard to find. That costs the few swipes iOS
      * apps take from the right edge (Safari's forward): they reached iOS in that strip alone
-     * before, and reach it nowhere on the edge now.
+     * before, and reach it nowhere on the edge now. While Android's controls are on
+     * (GestureLock), nothing is excluded. Only the side edges can be: Android takes no exclusion
+     * of its top and bottom gestures (that is GestureLock's pinning).
      */
     @android.annotation.TargetApi(29)
     private void updateGestureExclusion(int width, int height) {
-        if (!showsIos()) {
+        if (!showsIos() || !exclusionAllowed) {
             if (exclusionActive || exclusionWidth != 0) {
                 exclusionActive = false;
                 exclusionWidth = exclusionHeight = 0;
@@ -1426,8 +1456,50 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         draw();
         refreshControls();
         post(() -> {
-            if (source == link) keepScreenOn(panelOn);
+            if (source != link) return;
+            if (panelOn) noteInput();
+            else keepScreenOn(false);
         });
+    }
+
+    // iOS's own Auto-Lock is off here (fwprep sets SBDontLockEver: the side button is Android's),
+    // so iOS's screen stays on, and with it Android's, for as long as iDroid is in front: a phone
+    // put down on iOS's Home Screen lit itself until its battery ran out. Android's own screen
+    // timeout stands in for Auto-Lock: without a touch or key for that long, and with no sound
+    // from iOS (a video plays, music), the screen is left to Android, which dims and turns it
+    // off as for any app. Main thread.
+    private long lastInputMs = SystemClock.uptimeMillis();
+    private final Runnable screenIdle = this::checkScreenIdle;
+
+    /** A touch or key for iOS: its screen counts as in use again. Main thread. */
+    void noteInput() {
+        lastInputMs = SystemClock.uptimeMillis();
+        if (!panelOn) return;
+        keepScreenOn(true);
+        removeCallbacks(screenIdle);
+        postDelayed(screenIdle, screenTimeoutMs());
+    }
+
+    private long screenTimeoutMs() {
+        try {
+            long t = Settings.System.getLong(getContext().getContentResolver(),
+                    Settings.System.SCREEN_OFF_TIMEOUT, 60_000);
+            return Math.max(10_000, t);
+        } catch (RuntimeException e) {
+            return 60_000;
+        }
+    }
+
+    private void checkScreenIdle() {
+        removeCallbacks(screenIdle);
+        if (!panelOn) return;
+        long timeout = screenTimeoutMs();
+        long idle = SystemClock.uptimeMillis() - lastInputMs;
+        if (idle >= timeout && !AudioLink.playedWithin(5_000)) {
+            keepScreenOn(false);  // Android's own timeout runs from here
+        } else {
+            postDelayed(screenIdle, Math.max(1_000, timeout - idle + 500));
+        }
     }
 
     /** Whether iOS's screen is on (its side button, Auto-Lock). */
@@ -2002,6 +2074,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     public boolean onGenericMotionEvent(MotionEvent e) {
         int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_SCROLL || action == MotionEvent.ACTION_BUTTON_PRESS) noteInput();
         if (action == MotionEvent.ACTION_SCROLL
                 || action == MotionEvent.ACTION_HOVER_ENTER
                 || action == MotionEvent.ACTION_HOVER_MOVE
@@ -2105,6 +2178,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) noteInput();
         if (mac && handleMouseEvent(e, getWidth(), getHeight(), false)) return true;
         noteEdge(e);  // before the pose: the edge is this screen's, not the turned panel's
         android.graphics.Matrix back = null;

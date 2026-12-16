@@ -16,9 +16,12 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.RouteInfo;
 import android.net.TransportInfo;
+import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.PowerManager;
+import android.os.SystemClock;
 
 import java.io.File;
 import java.io.IOException;
@@ -29,6 +32,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,9 +43,23 @@ import java.util.Map;
  * Wi-Fi state, link properties, security type, and signal metrics into iOS's en0 bridge
  * (kernel/wifi.h). Without location permission Android redacts SSID and BSSID, in which
  * case the guest receives the synthetic "Android Wi-Fi" identity.
+ *
+ * <p>The same link carries the networks Android's last scan saw ('IDWS' records), which
+ * iOS's Settings lists under "Networks". Android's scan results need the location permission
+ * (asked at the first start) and Location turned on; without them the list holds only the
+ * network the phone is on. Joining another network still happens in Android's settings.
  */
 final class WifiLink {
     private static final int MAGIC = 0x46574449;  // 'IDWF'
+    private static final int SCAN_MAGIC = 0x53574449;  // 'IDWS'
+    private static final int JOIN_MAGIC = 0x4a574449;  // 'IDWJ'
+    private static final int RESCAN_MAGIC = 0x52574449;  // 'IDWR'
+    private static final int MAX_SCAN = 48;           // wifi::kMaxScanEntries
+    private static final int SCAN_ENTRY = 52;         // sizeof(wifi::ScanEntry)
+    // Android scans when iOS does (its Settings' Wi-Fi page scans every few seconds), at most
+    // this often: Android lets a foreground app start four scans in two minutes. Only while
+    // the iOS screen is in front, so a phone in a pocket or another app in front costs nothing.
+    private static final long SCAN_MIN_GAP_MS = 30_000;
     private static final byte[] FALLBACK_SSID = "Android Wi-Fi".getBytes(StandardCharsets.UTF_8);
     private static final byte[] FALLBACK_BSSID = {0x02, (byte) 0xd2, 0x7a, 0x00, 0x00, 0x02};
 
@@ -57,12 +76,32 @@ final class WifiLink {
     }
 
     private static WifiLink instance;
+    /** The iOS screen while it is in front (MainActivity), which opens the picker. */
+    private static volatile android.app.Activity front;
+
+    /** MainActivity in front (onResume) or not (onPause, with null). */
+    static void setFront(android.app.Activity a) {
+        front = a;
+        WifiLink cur;
+        synchronized (WifiLink.class) {
+            cur = instance;
+        }
+        if (a != null && cur != null) cur.requestScan();  // back in front: a fresh list (rate-limited)
+    }
 
     private final Context app;
     private final Object lock = new Object();
     private final LinkedHashMap<Network, NetEntry> wifiNetworks = new LinkedHashMap<>();
     private byte[] last;
     private boolean fresh;
+    private byte[] lastScan;
+    private boolean freshScan;
+    private long lastScanAt = -SCAN_MIN_GAP_MS;  // lock
+    private long lastPickerAt = -15_000;         // lock
+    private final HashMap<String, Long> pickerAsked = new HashMap<>();  // lock: SSID -> when
+    private long connectedAt;                    // lock: when the current connection was made
+    private int quickLosses;                     // lock: connections that ended within a second
+    private boolean warnedScanAccess;
     private LocalSocket socket;
     private boolean started;
     private int sessionGen;
@@ -146,10 +185,12 @@ final class WifiLink {
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                publishIfStarted();
+                if (WifiManager.SCAN_RESULTS_AVAILABLE_ACTION.equals(intent.getAction())) publishScan();
+                else publishIfStarted();
             }
         };
         IntentFilter filter = new IntentFilter();
+        filter.addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
         filter.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
         filter.addAction(WifiManager.RSSI_CHANGED_ACTION);
         filter.addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION);
@@ -173,7 +214,9 @@ final class WifiLink {
         }
 
         publish();
+        publishScan();
         t.start();
+        requestScan();
     }
 
     private void shutdown() {
@@ -186,6 +229,8 @@ final class WifiLink {
             started = false;
             sessionGen++;
             fresh = false;
+            freshScan = false;
+            lastScan = null;
             wifiNetworks.clear();
             cb = networkCallback;
             networkCallback = null;
@@ -219,6 +264,161 @@ final class WifiLink {
             }
         }
         if (t != null) t.interrupt();
+    }
+
+    /**
+     * Has Android scan afresh, when iOS scanned (an 'IDWR' from ikernel) or the link starts: at
+     * most every SCAN_MIN_GAP_MS, and only with the iOS screen in front and the display on. The
+     * results come by broadcast (publishScan).
+     */
+    @SuppressWarnings("deprecation")
+    private void requestScan() {
+        WifiManager wm = app.getSystemService(WifiManager.class);
+        PowerManager pm = app.getSystemService(PowerManager.class);
+        if (wm == null || front == null || (pm != null && !pm.isInteractive())) return;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (lock) {
+            if (!started || now - lastScanAt < SCAN_MIN_GAP_MS) return;
+            lastScanAt = now;
+        }
+        try {
+            if (wm.isWifiEnabled()) wm.startScan();
+        } catch (RuntimeException e) {
+            android.util.Log.w("iDroid", "wifi: cannot start a scan: " + e);
+        }
+    }
+
+    /** Whether Android will give this app its scan results, said once in the log where not. */
+    private boolean canReadScans() {
+        boolean fine = app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean on = true;
+        if (Build.VERSION.SDK_INT >= 28) {
+            android.location.LocationManager lm = app.getSystemService(android.location.LocationManager.class);
+            on = lm == null || lm.isLocationEnabled();
+        }
+        if ((!fine || !on) && !warnedScanAccess) {
+            warnedScanAccess = true;
+            // Without precise location, or with Location off, Android hands out no scan: iOS's
+            // Settings lists only the network the phone is on.
+            android.util.Log.w("iDroid", "wifi: nearby networks need " + (!fine
+                    ? "the precise location permission" : "Location turned on"));
+        }
+        return fine && on;
+    }
+
+    private static byte mapScanSecurity(ScanResult sr) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            int[] types = sr.getSecurityTypes();
+            byte best = SEC_UNKNOWN;
+            for (int t : types) {
+                byte m;
+                switch (t) {
+                    case WifiInfo.SECURITY_TYPE_OPEN:
+                    case WifiInfo.SECURITY_TYPE_OWE:
+                        m = SEC_OPEN;
+                        break;
+                    case WifiInfo.SECURITY_TYPE_WEP:
+                        m = SEC_WEP;
+                        break;
+                    case WifiInfo.SECURITY_TYPE_PSK:
+                        m = SEC_WPA2_PSK;
+                        break;
+                    case WifiInfo.SECURITY_TYPE_SAE:
+                        m = SEC_WPA3_SAE;
+                        break;
+                    case WifiInfo.SECURITY_TYPE_EAP:
+                    case WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE:
+                    case WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT:
+                    case WifiInfo.SECURITY_TYPE_PASSPOINT_R1_R2:
+                    case WifiInfo.SECURITY_TYPE_PASSPOINT_R3:
+                        m = SEC_EAP;
+                        break;
+                    default:
+                        m = SEC_UNKNOWN;
+                }
+                // A transition network (PSK and SAE) is listed as the one most devices join.
+                if (m == SEC_WPA2_PSK || best == SEC_UNKNOWN) best = m;
+            }
+            if (best != SEC_UNKNOWN) return best;
+        }
+        String caps = sr.capabilities == null ? "" : sr.capabilities;
+        if (caps.contains("EAP")) return SEC_EAP;
+        if (caps.contains("PSK")) return SEC_WPA2_PSK;
+        if (caps.contains("SAE")) return SEC_WPA3_SAE;
+        if (caps.contains("WEP")) return SEC_WEP;
+        return SEC_OPEN;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static byte[] scanSsid(ScanResult sr) {
+        if (Build.VERSION.SDK_INT >= 33 && sr.getWifiSsid() != null) {
+            byte[] raw = sr.getWifiSsid().getBytes();
+            return raw;
+        }
+        String s = sr.SSID;
+        if (s == null) return new byte[0];
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Sends the networks of Android's last scan: the strongest access point of each name. */
+    private void publishScan() {
+        WifiManager wm = app.getSystemService(WifiManager.class);
+        List<ScanResult> results = null;
+        if (wm != null && canReadScans()) {
+            try {
+                results = wm.getScanResults();
+            } catch (SecurityException ignored) {
+            }
+        }
+        if (results == null) results = Collections.emptyList();
+        // Results older than a few minutes are networks the phone may have walked away from.
+        long nowUs = SystemClock.elapsedRealtime() * 1000L;
+        HashMap<String, ScanResult> strongest = new HashMap<>();
+        HashMap<String, byte[]> names = new HashMap<>();
+        for (ScanResult sr : results) {
+            if (sr == null) continue;
+            if (sr.timestamp > 0 && nowUs - sr.timestamp > 5L * 60 * 1000 * 1000) continue;
+            byte[] ssid = scanSsid(sr);
+            if (ssid.length == 0 || ssid.length > 32) continue;
+            if (parseMac(sr.BSSID) == null) continue;
+            // The iPhone iOS runs as has no 6 GHz radio (kernel/wifi.cpp lists 2.4 and 5 GHz
+            // channels), so a 6 GHz access point is not one it could show.
+            if (sr.frequency < 2400 || sr.frequency > 5900) continue;
+            String key = new String(ssid, StandardCharsets.ISO_8859_1) + "\u0000" + mapScanSecurity(sr);
+            ScanResult cur = strongest.get(key);
+            if (cur == null || sr.level > cur.level) {
+                strongest.put(key, sr);
+                names.put(key, ssid);
+            }
+        }
+        List<Map.Entry<String, ScanResult>> sorted = new ArrayList<>(strongest.entrySet());
+        Collections.sort(sorted, (a, b) -> Integer.compare(b.getValue().level, a.getValue().level));
+        int n = Math.min(sorted.size(), MAX_SCAN);
+        ByteBuffer b = ByteBuffer.allocate(8 + n * SCAN_ENTRY).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(SCAN_MAGIC);
+        b.putInt(n);
+        for (int i = 0; i < n; i++) {
+            ScanResult sr = sorted.get(i).getValue();
+            byte[] ssid = names.get(sorted.get(i).getKey());
+            int start = b.position();
+            b.putInt(Math.max(-100, Math.min(-20, sr.level)));
+            b.putInt(sr.frequency);
+            b.put((byte) ssid.length);
+            byte[] field = new byte[32];
+            System.arraycopy(ssid, 0, field, 0, ssid.length);
+            b.put(field);
+            b.put(parseMac(sr.BSSID));
+            b.put(mapScanSecurity(sr));
+            b.put(new byte[4]);
+            if (b.position() - start != SCAN_ENTRY) throw new IllegalStateException("scan entry size");
+        }
+        synchronized (lock) {
+            if (!started) return;
+            lastScan = b.array();
+            freshScan = true;
+            lock.notifyAll();
+        }
     }
 
     private ConnectivityManager.NetworkCallback createNetworkCallback(ConnectivityManager cm) {
@@ -527,6 +727,42 @@ final class WifiLink {
         }
     }
 
+    /**
+     * iOS asked to join a network Android is not on. An app cannot join a network for the user
+     * without asking, so Android's own picker opens, over iOS, for the user to choose it there;
+     * iOS learns of the new network from the link's next report.
+     */
+    @SuppressWarnings("deprecation")
+    private void openWifiPicker(String ssid) {
+        // iOS retries a join it is waiting on: one picker for a burst of them, and the same
+        // network asked for again within a while is that retry, not the person.
+        long now = SystemClock.elapsedRealtime();
+        synchronized (lock) {
+            Long asked = pickerAsked.get(ssid);
+            if (now - lastPickerAt < 15_000 || (asked != null && now - asked < 90_000)) return;
+            lastPickerAt = now;
+            pickerAsked.put(ssid, now);
+        }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            // Only over the iOS screen the person is using: from the background Android would
+            // refuse the start anyway, and a toast over another app means nothing there.
+            // Through MainActivity, which unpins first (GestureLock): a pinned task refuses
+            // another task's start.
+            android.app.Activity a = front;
+            if (a == null || a.isFinishing() || !a.hasWindowFocus()) return;
+            Intent i = new Intent(Build.VERSION.SDK_INT >= 29
+                    ? android.provider.Settings.Panel.ACTION_WIFI
+                    : android.provider.Settings.ACTION_WIFI_SETTINGS);
+            try {
+                a.startActivity(i);
+                android.widget.Toast.makeText(app, app.getString(R.string.wifi_join_in_android, ssid),
+                        android.widget.Toast.LENGTH_LONG).show();
+            } catch (RuntimeException ignored) {
+                // No settings activity on this device.
+            }
+        });
+    }
+
     private static byte[] parseMac(String s) {
         if (s == null || "02:00:00:00:00:00".equals(s)) return null;
         String[] parts = s.split(":");
@@ -542,10 +778,11 @@ final class WifiLink {
 
     private void run(int gen) {
         while (true) {
-            byte[] report;
+            byte[] report = null;
+            byte[] scan = null;
             LocalSocket s;
             synchronized (lock) {
-                while (started && sessionGen == gen && !fresh) {
+                while (started && sessionGen == gen && !fresh && !freshScan) {
                     try {
                         lock.wait();
                     } catch (InterruptedException e) {
@@ -553,16 +790,30 @@ final class WifiLink {
                     }
                 }
                 if (!started || sessionGen != gen) return;
-                report = last;
+                if (fresh) report = last;
+                if (freshScan) scan = lastScan;
                 fresh = false;
+                freshScan = false;
                 s = socket;
             }
             try {
-                if (s == null) s = connect(gen);
+                if (s == null) {
+                    // A link ikernel keeps closing at once (one older than this app, a record
+                    // it refuses) is tried again after a pause that grows, not in a spin.
+                    int quick;
+                    synchronized (lock) {
+                        quick = quickLosses;
+                    }
+                    if (quick > 0) Thread.sleep(Math.min(30_000L, 1000L << Math.min(quick - 1, 5)));
+                    s = connect(gen);
+                }
                 if (s == null) return;
                 OutputStream out = s.getOutputStream();
-                out.write(report);
+                if (report != null) out.write(report);
+                if (scan != null) out.write(scan);
                 out.flush();
+            } catch (InterruptedException e) {
+                return;
             } catch (IOException e) {
                 lost(s, gen);
                 try {
@@ -593,10 +844,31 @@ final class WifiLink {
                 return null;
             }
             socket = s;
+            connectedAt = SystemClock.elapsedRealtime();
         }
         new Thread(() -> {
+            // ikernel's records, 40 bytes each: 'IDWJ', iOS asking to join a network of the scan;
+            // 'IDWR', iOS scanned.
+            byte[] rec = new byte[40];
             try {
-                while (s.getInputStream().read() >= 0) {
+                java.io.InputStream in = s.getInputStream();
+                while (true) {
+                    int have = 0;
+                    while (have < rec.length) {
+                        int r = in.read(rec, have, rec.length - have);
+                        if (r < 0) throw new IOException("closed");
+                        have += r;
+                    }
+                    ByteBuffer b = ByteBuffer.wrap(rec).order(ByteOrder.LITTLE_ENDIAN);
+                    int magic = b.getInt();
+                    if (magic == RESCAN_MAGIC) {
+                        requestScan();
+                        continue;
+                    }
+                    if (magic != JOIN_MAGIC) break;
+                    int n = b.getInt();
+                    if (n <= 0 || n > 32) continue;
+                    openWifiPicker(new String(rec, 8, n, StandardCharsets.UTF_8));
                 }
             } catch (IOException ignored) {
             }
@@ -609,8 +881,14 @@ final class WifiLink {
         synchronized (lock) {
             if (socket != s) return;
             socket = null;
+            if (s != null) {
+                if (SystemClock.elapsedRealtime() - connectedAt < 1000) quickLosses++;
+                else quickLosses = 0;
+            }
             if (started && sessionGen == gen) {
-                fresh = true;
+                // A new connection (ikernel restarted) gets both records again.
+                fresh = last != null;
+                freshScan = lastScan != null;
                 lock.notifyAll();
             }
         }

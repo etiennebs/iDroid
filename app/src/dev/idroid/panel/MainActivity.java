@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
     private volatile boolean linkDecided;  // this link's answer to whose volume is newer is in
     private volatile boolean muteReplay;  // the answer's: the level from before it is not applied
     private PanelView panel;
+    private GestureLock gestureLock;  // whose the screen's edges are: iOS's or Android's (not on a watch)
     private GuestQuickActions quickActions;
     private PerformanceOverlay performance;
     private HomeReady homeReady;
@@ -253,6 +254,17 @@ public final class MainActivity extends Activity {
         root.addView(performance, overlayParams);
         setContentView(root);
         if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
+        if (!watch) {
+            gestureLock = new GestureLock(this, new GestureLock.Host() {
+                @Override public boolean canPin() {
+                    return resumed && hasWindowFocus() && !isInMultiWindowMode()
+                            && !isInPictureInPictureMode() && panel.showsIos();
+                }
+                @Override public void applyMode() { applyGestureMode(); }
+            }, device.ios());
+            panel.setGestureExclusionAllowed(!GestureLock.androidControls());
+            panel.onControls(gestureLock::maybeAsk);  // iOS there: pinning may be asked for
+        }
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
@@ -293,8 +305,8 @@ public final class MainActivity extends Activity {
             macControls.closeBar();
             return;
         }
-        if (mac || !panel.showsIos()) {
-            moveTaskToBack(true);
+        if (mac || !panel.showsIos() || GestureLock.androidControls()) {
+            moveTaskToBack(true);  // Android's controls: Back is Android's, out of the app
         } else {
             panel.home();
         }
@@ -310,7 +322,7 @@ public final class MainActivity extends Activity {
      * not known, so nothing is done rather than a Home that a swipe from the left did not ask for.
      */
     private void backUnseen() {
-        if (mac || !panel.showsIos()) {
+        if (mac || !panel.showsIos() || GestureLock.androidControls()) {
             backWithoutGesture();
             return;
         }
@@ -347,8 +359,10 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onBackStarted(BackEvent e) {
-                        // The left edge alone is iOS's; macOS uses Android back directly.
-                        fromLeft = !mac && e.getSwipeEdge() == BackEvent.EDGE_LEFT;
+                        // The left edge alone is iOS's; macOS uses Android back directly, and
+                        // so does everything while Android's controls are on (GestureLock).
+                        fromLeft = !mac && !GestureLock.androidControls()
+                                && e.getSwipeEdge() == BackEvent.EDGE_LEFT;
                         following = fromLeft && panel.backStart(e.getTouchX(), e.getTouchY());
                     }
 
@@ -402,6 +416,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (panel != null && e.getAction() == KeyEvent.ACTION_DOWN) panel.noteInput();  // in use: no screen timeout
         if (mac && e.getKeyCode() == KeyEvent.KEYCODE_BACK
                 && (e.isFromSource(InputDevice.SOURCE_MOUSE) || e.isFromSource(InputDevice.SOURCE_TOUCHPAD))) {
             return true;
@@ -481,7 +496,7 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(0xff000000);
         root.addView(panel);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets nav = keepsNavigationBar()
+            android.graphics.Insets nav = keepsNavigationBar() || GestureLock.androidControls()
                     ? insets.getInsets(WindowInsets.Type.navigationBars()) : android.graphics.Insets.NONE;
             v.setPadding(nav.left, 0, nav.right, nav.bottom);
             return insets;
@@ -489,10 +504,19 @@ public final class MainActivity extends Activity {
         return root;
     }
 
-    /** The system bars that immersive mode hides. */
+    /** The system bars that immersive mode hides: none while Android's controls are on (GestureLock). */
     @android.annotation.TargetApi(30)
     private int hiddenBars() {
+        if (GestureLock.androidControls()) return 0;
         return keepsNavigationBar() ? WindowInsets.Type.statusBars() : WindowInsets.Type.systemBars();
+    }
+
+    /** GestureLock switched modes: the bars, the left edge's exclusion and the panel's padding follow. */
+    private void applyGestureMode() {
+        if (panel != null) panel.setGestureExclusionAllowed(!GestureLock.androidControls());
+        applyImmersiveMode();
+        View decor = getWindow().peekDecorView();
+        if (decor != null) decor.requestApplyInsets();
     }
 
     /** Re-hides system bars if they stay visible unexpectedly, without fighting transient peeks or IME. */
@@ -500,7 +524,7 @@ public final class MainActivity extends Activity {
     private void installImmersiveInsetsListener() {
         View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (hasWindowFocus() && !isInMultiWindowMode()
+            if (hasWindowFocus() && !isInMultiWindowMode() && !GestureLock.androidControls()
                     && (insets.isVisible(WindowInsets.Type.statusBars())
                         || (!keepsNavigationBar() && insets.isVisible(WindowInsets.Type.navigationBars())))
                     && !insets.isVisible(WindowInsets.Type.ime())) {
@@ -516,6 +540,7 @@ public final class MainActivity extends Activity {
     @android.annotation.TargetApi(30)
     private boolean shouldRehideSystemBarsApi30() {
         View decor = getWindow().peekDecorView();
+        if (GestureLock.androidControls()) return false;  // the bars are meant to show
         WindowInsets insets = decor != null ? decor.getRootWindowInsets() : null;
         if (insets == null) return true;
         if (insets.isVisible(WindowInsets.Type.ime())) return false;
@@ -536,10 +561,14 @@ public final class MainActivity extends Activity {
     private void applyImmersiveApi30() {
         WindowInsetsController c = getWindow().getInsetsController();
         if (c == null) return;
-        c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         int hide = hiddenBars();
-        c.hide(hide);
-        if (hide != WindowInsets.Type.systemBars()) c.show(WindowInsets.Type.navigationBars());
+        // Android's controls (hide 0): the bars stay, as in any app; otherwise a swipe from an
+        // edge only shows them for a moment.
+        c.setSystemBarsBehavior(hide == 0 ? WindowInsetsController.BEHAVIOR_DEFAULT
+                : WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (hide != 0) c.hide(hide);
+        int show = WindowInsets.Type.systemBars() & ~hide;
+        if (show != 0) c.show(show);
         if (hide != shownBarsApplied) {  // the setting changed: the panel's padding follows it
             shownBarsApplied = hide;
             View decor = getWindow().peekDecorView();
@@ -551,6 +580,13 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void applyImmersiveLegacy() {
+        if (GestureLock.androidControls()) {  // the bars shown over the panel, which keeps its size
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            return;
+        }
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -709,6 +745,8 @@ public final class MainActivity extends Activity {
         applyPanelBrightness();
         applyImmersiveMode();
         syncPerformanceOverlay(isInPictureInPictureMode());
+        if (gestureLock != null) gestureLock.maybeAsk();
+        WifiLink.setFront(this);  // Android's Wi-Fi picker opens from here (iOS asking to join)
     }
 
     @Override
@@ -719,41 +757,116 @@ public final class MainActivity extends Activity {
         if (performance != null) performance.stop();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
+        if (gestureLock != null) gestureLock.cancel();
+        cancelVolumeChord();
+        WifiLink.setFront(null);
         if (mic != null) mic.focus(false);
         pendingQuickActions = false;
         if (quickActions != null) quickActions.setActive(false);
         super.onPause();
     }
 
-    // The volume keys are the iPhone's. Both held together are its screenshot: the side button
-    // with volume up (this device's power key is Android's, which no app is given). As the
-    // second goes down, iOS has volume down let go (with volume up and the side button it would
-    // be the emergency slider) and the side button pressed; as either comes up, the side button
-    // and volume up are let go, and nothing more is sent until both are up.
-    private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
+    // The volume keys are the iPhone's. Both pressed together are its screenshot: the side
+    // button with volume up (this device's power key is Android's, which no app is given). Both
+    // held for GestureLock.HOLD_MS switch between iOS's controls and Android's instead, so
+    // nothing reaches iOS until the chord's end says which it was: let go sooner, iOS is sent the
+    // screenshot (volume up and the side button, pressed and let go); held, the mode switches and
+    // iOS sees nothing. iOS's long press of the two (its power-off slider) gives way to that; its
+    // Settings still shut it down. A press of one alone is held back CHORD_SLOP_MS, the time two
+    // fingers take to land "together", so that a chord does not first step iOS's volume; it is
+    // sent at once if the key comes up sooner. Once both are down, nothing more is sent until
+    // both are up.
+    private static final long CHORD_SLOP_MS = 120;
+    private static final long SCREENSHOT_PRESS_MS = 100;
+    private boolean volUpHeld, volDownHeld, chord, chordSwitched, iosVolUp, iosVolDown;
+    private int pendingVolume;  // a press held back: 1 volume up, -1 volume down, 0 none
+
+    private final Runnable pendingVolumePress = () -> {
+        if (pendingVolume == 0) return;
+        boolean up = pendingVolume > 0;
+        pendingVolume = 0;
+        link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, true);
+        if (up) iosVolUp = true; else iosVolDown = true;
+    };
+
+    private final Runnable chordHeld = () -> {
+        if (!chord || !volUpHeld || !volDownHeld || gestureLock == null) return;
+        chordSwitched = true;
+        if (panel != null) panel.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        gestureLock.toggle();
+    };
+
+    private final Runnable screenshotRelease = () -> {
+        link.key(PanelLink.USAGE_POWER, false);
+        link.key(PanelLink.USAGE_VOLUME_UP, false);
+    };
 
     private void volumeKey(boolean up, boolean down) {
         if (up) volUpHeld = down; else volDownHeld = down;
         if (chord) {
-            if (!down && iosVolUp) {
-                link.key(PanelLink.USAGE_POWER, false);
-                link.key(PanelLink.USAGE_VOLUME_UP, false);
-                iosVolUp = false;
+            if (!down) {
+                volumeHandler.removeCallbacks(chordHeld);
+                if (!chordSwitched) {  // let go before the switch: the screenshot, once
+                    chordSwitched = true;
+                    link.key(PanelLink.USAGE_VOLUME_UP, true);
+                    link.key(PanelLink.USAGE_POWER, true);
+                    volumeHandler.postDelayed(screenshotRelease, SCREENSHOT_PRESS_MS);
+                }
             }
-            if (!volUpHeld && !volDownHeld) chord = false;
+            if (!volUpHeld && !volDownHeld) chord = chordSwitched = false;
             return;
         }
         if (down && volUpHeld && volDownHeld) {
             chord = true;
+            chordSwitched = false;
+            volumeHandler.removeCallbacks(pendingVolumePress);
+            pendingVolume = 0;  // never sent: iOS's volume stays where it was
+            // One sent already (the second came after CHORD_SLOP_MS): let go, so that iOS has
+            // nothing down while the chord decides (its volume down with the side button and
+            // volume up would be the emergency slider, not the screenshot).
+            if (iosVolUp) link.key(PanelLink.USAGE_VOLUME_UP, false);
             if (iosVolDown) link.key(PanelLink.USAGE_VOLUME_DOWN, false);
-            iosVolDown = false;
-            if (!iosVolUp) link.key(PanelLink.USAGE_VOLUME_UP, true);
-            iosVolUp = true;
-            link.key(PanelLink.USAGE_POWER, true);
+            iosVolUp = iosVolDown = false;
+            if (gestureLock != null) volumeHandler.postDelayed(chordHeld, GestureLock.HOLD_MS);
             return;
         }
-        link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, down);
-        if (up) iosVolUp = down; else iosVolDown = down;
+        if (down) {
+            volumeHandler.removeCallbacks(pendingVolumePress);
+            pendingVolumePress.run();  // (none: one key alone is down)
+            pendingVolume = up ? 1 : -1;
+            volumeHandler.postDelayed(pendingVolumePress, CHORD_SLOP_MS);
+            return;
+        }
+        if (pendingVolume == (up ? 1 : -1)) {  // a short press: down and up at once
+            volumeHandler.removeCallbacks(pendingVolumePress);
+            pendingVolumePress.run();
+        }
+        if (up ? iosVolUp : iosVolDown) link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, false);
+        if (up) iosVolUp = false; else iosVolDown = false;
+    }
+
+    /**
+     * The window loses its keys (focus, pause): the ups of keys held now will not come here. A
+     * chord under way switches nothing and sends no screenshot, a press held back is dropped, and
+     * the keys are taken to be up, or a chord left waiting for an up would swallow every later
+     * press. A key iOS already has down stays so until its up comes back here, or onStop.
+     */
+    private void cancelVolumeChord() {
+        volumeHandler.removeCallbacks(chordHeld);
+        volumeHandler.removeCallbacks(pendingVolumePress);
+        pendingVolume = 0;
+        volUpHeld = volDownHeld = chord = chordSwitched = false;
+    }
+
+    /**
+     * Every start of an activity from here (Settings from the quick actions, a link, a share
+     * target, a file picker) goes through this: a pinned task refuses any other, so pinning ends
+     * first (GestureLock.beforeLaunch). Permission requests take another path and stay pinned.
+     */
+    @Override
+    public void startActivityForResult(android.content.Intent intent, int requestCode, Bundle options) {
+        if (gestureLock != null) gestureLock.beforeLaunch();
+        super.startActivityForResult(intent, requestCode, options);
     }
 
     @Override
@@ -770,10 +883,13 @@ public final class MainActivity extends Activity {
                 quickActions.show();
             }
             applyImmersiveMode();
+            if (gestureLock != null) gestureLock.maybeAsk();
         } else {
             returnKey.cancel();
             if (macControls != null) scheduleKeyRelease();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
+            if (gestureLock != null) gestureLock.cancel();
+            cancelVolumeChord();
         }
     }
 
@@ -1056,7 +1172,11 @@ public final class MainActivity extends Activity {
         if (homeReady != null) homeReady.stop();
         if (macExternal != null) macExternal.stop();
         link = new PanelLink(panel, this);
-        volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
+        volumeHandler.removeCallbacks(pendingVolumePress);
+        volumeHandler.removeCallbacks(chordHeld);
+        volumeHandler.removeCallbacks(screenshotRelease);
+        volUpHeld = volDownHeld = chord = chordSwitched = iosVolUp = iosVolDown = false;  // the new link's server has none down
+        pendingVolume = 0;
         panel.setLink(link);
         super.onStop();
     }

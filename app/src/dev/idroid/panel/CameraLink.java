@@ -57,6 +57,10 @@ final class CameraLink implements Closeable {
         // Camera handler only. Each shutter byte needs its own frame on a preview-only stream.
         int pendingPreviewShots;
         boolean asked; // UI thread only, once per guest connection
+        // Camera handler only: what the guest asked of the picture's exposure and where to
+        // meter and focus (control records 2 and 3); kept across reopens of its camera.
+        Float exposureEv;
+        float pointX = -1, pointY = -1;
         // The guest reads the frame sizes once, at the start of its connection: what it was
         // told, as the streams deliver them (before rotation), for every camera opened after.
         Size sentPreview, sentStill;
@@ -95,6 +99,8 @@ final class CameraLink implements Closeable {
     private Integer cameraRotation;
     /** CONTROL_ZOOM_RATIO for every request of the open camera, or null for none. */
     private Float zoomRatio;
+    /** The open camera's characteristics (camera handler only), for the guest's controls. */
+    private CameraCharacteristics cameraInfo;
     /** The name the guest's ultrawide lens has in the capabilities and the D27 profile. */
     static final String ULTRA_WIDE = "Back Ultra Wide Camera";
     private int copyRotation;
@@ -152,8 +158,31 @@ final class CameraLink implements Closeable {
             }
             Client active = client;
             activity.runOnUiThread(() -> startWhenAllowed(active));
-            while (socket.getInputStream().read() == 1)
-                handler.post(() -> captureStill(active));
+            // The guest's control records, one byte that says which, then its payload
+            // (little-endian): 1 the shutter; 2 an exposure bias, f32 EV (AVCaptureDevice's
+            // exposureTargetBias); 3 a point to meter and focus on, f32 x and f32 y across the
+            // frames the guest is sent (0..1, origin top left), x < 0 for none (the whole
+            // picture). Anything else ends the connection, as before 2 and 3 were known.
+            java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream());
+            for (int op; (op = in.read()) >= 0; ) {
+                if (op == 1) {
+                    handler.post(() -> captureStill(active));
+                } else if (op == 2) {
+                    float ev = readFloat(in);
+                    handler.post(() -> {
+                        active.exposureEv = Float.isNaN(ev) ? null : ev;
+                        updateControls(active);
+                    });
+                } else if (op == 3) {
+                    float x = readFloat(in), y = readFloat(in);
+                    handler.post(() -> {
+                        boolean none = !(x >= 0 && x <= 1 && y >= 0 && y <= 1);
+                        active.pointX = none ? -1 : x;
+                        active.pointY = none ? -1 : y;
+                        updateControls(active);
+                    });
+                } else break;
+            }
         } catch (IOException e) {
             if (!closed) Log.w("iDroidCamera", "Capture connection closed", e);
         } finally {
@@ -230,6 +259,7 @@ final class CameraLink implements Closeable {
                             return;
                         }
                         camera = device;
+                        cameraInfo = info;
                         cameraRotation = rotation;
                         zoomRatio = zoom;
                         copyRotation = softwareRotation;
@@ -470,8 +500,67 @@ final class CameraLink implements Closeable {
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
+        applyGuestControls(builder);
         builder.addTarget(target);
         return builder.build();
+    }
+
+    private static float readFloat(java.io.DataInputStream in) throws IOException {
+        return Float.intBitsToFloat(Integer.reverseBytes(in.readInt()));
+    }
+
+    /** Camera handler only. The guest changed a control: the preview's request again. */
+    private void updateControls(Client client) {
+        if (current != client || activeClient != client || session == null || reader == null) return;
+        try {
+            session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+        } catch (CameraAccessException | IllegalStateException e) { lose(); }
+    }
+
+    /**
+     * The guest's exposure bias and metering point, in Camera2's terms. Android's own
+     * auto-exposure and continuous autofocus stay on; the bias shifts AE's target and the
+     * point becomes the AE and AF regions (where the device has any).
+     */
+    private void applyGuestControls(CaptureRequest.Builder builder) {
+        Client c = activeClient;
+        CameraCharacteristics info = cameraInfo;
+        if (c == null || info == null) return;
+        if (c.exposureEv != null) {
+            android.util.Range<Integer> range = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+            android.util.Rational step = info.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+            if (range != null && step != null && step.floatValue() > 0 && !range.getLower().equals(range.getUpper())) {
+                int steps = Math.round(c.exposureEv / step.floatValue());
+                builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, range.clamp(steps));
+            }
+        }
+        if (c.pointX < 0) return;
+        android.graphics.Rect active = info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (active == null) return;
+        // The guest's point is in the frames it is sent. Where this app turns them in software
+        // (copyRotation, CameraYuv), turn the point back into the sensor's frame; where the
+        // camera turns them (SCALER_ROTATE_AND_CROP) it maps the regions itself. With
+        // CONTROL_ZOOM_RATIO, regions are relative to the zoomed field of view, which the
+        // active array's size stands for.
+        float x = c.pointX, y = c.pointY, sx, sy;
+        switch (copyRotation) {
+            case 90:  sx = y;     sy = 1 - x; break;
+            case 180: sx = 1 - x; sy = 1 - y; break;
+            case 270: sx = 1 - y; sy = x;     break;
+            default:  sx = x;     sy = y;
+        }
+        int w = active.width(), h = active.height();
+        int half = Math.max(1, Math.min(w, h) / 20);  // a tenth of the shorter side
+        int cx = Math.round(sx * (w - 1)), cy = Math.round(sy * (h - 1));
+        int left = Math.max(0, Math.min(w - 2 * half, cx - half));
+        int top = Math.max(0, Math.min(h - 2 * half, cy - half));
+        android.hardware.camera2.params.MeteringRectangle[] region = {
+            new android.hardware.camera2.params.MeteringRectangle(left, top, 2 * half, 2 * half,
+                    android.hardware.camera2.params.MeteringRectangle.METERING_WEIGHT_MAX)};
+        Integer ae = info.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+        Integer af = info.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        if (ae != null && ae > 0) builder.set(CaptureRequest.CONTROL_AE_REGIONS, region);
+        if (af != null && af > 0) builder.set(CaptureRequest.CONTROL_AF_REGIONS, region);
     }
 
     private void startPreview(Client client, Size[] sizes, CameraCharacteristics info) {
@@ -628,6 +717,7 @@ final class CameraLink implements Closeable {
     private void releaseCamera() {
         generation++;
         activeClient = null;
+        cameraInfo = null;
         if (session != null) { session.close(); session = null; }
         if (camera != null) { camera.close(); camera = null; }
         if (reader != null) { reader.close(); reader = null; }

@@ -269,7 +269,30 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       if (signal) return ipc::semaphore_wait(static_cast<uint32_t>(a[0]), timeout, static_cast<uint32_t>(a[1]));
       return ipc::semaphore_wait(static_cast<uint32_t>(a[0]), timeout);
     }
-    case M_swtch_pri: case M_swtch: case M_thread_switch:
+    case M_thread_switch: {
+      // (thread, option, option_time). XNU's options (osfmk/mach/thread_switch.h): 0 none,
+      // 1 depress, 2 wait, 3 dispatch contention (time in microseconds), 4 oslock depress,
+      // 5 oslock wait. The wait forms block for option_time (milliseconds, or microseconds
+      // for 3) before returning. libplatform's OSSpinLock and libdispatch's contention
+      // backoff (_dispatch_contention_usleep) count on that: answered with a bare yield,
+      // a contended waiter spun at full speed on a core until the owner let go, which on a
+      // phone is heat and battery for nothing. A handoff to a named thread has no Linux
+      // equivalent; the yield/sleep stands for it. Depress options only yield (Linux has no
+      // timed priority depression; the thread stays runnable either way, as on XNU).
+      const uint32_t option = static_cast<uint32_t>(a[1]);
+      const uint32_t time = static_cast<uint32_t>(a[2]);
+      if (option > 5) return KERN_INVALID_ARGUMENT;
+      const bool wait = option == 2 || option == 3 || option == 5;
+      if (!wait || time == 0) {
+        sched_yield();
+        return KERN_SUCCESS;
+      }
+      const uint64_t ns = option == 3 ? static_cast<uint64_t>(time) * 1000ull : static_cast<uint64_t>(time) * 1000000ull;
+      struct timespec ts = {static_cast<time_t>(ns / 1000000000ull), static_cast<long>(ns % 1000000000ull)};
+      nanosleep(&ts, nullptr);  // a signal ends it early, as an abort ends XNU's wait: still success
+      return KERN_SUCCESS;
+    }
+    case M_swtch_pri: case M_swtch:
       sched_yield();
       return KERN_SUCCESS;
     case M_pid_for_task: {

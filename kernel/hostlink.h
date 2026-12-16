@@ -191,6 +191,11 @@ void set_scanout(bool (*lock)(Picture*), void (*unlock)());
 // The picture changed. `shown_by_host`: the GPU's host shows this one itself, so only a client
 // that takes those too reads it.
 void changed(bool shown_by_host = false);
+// Whether this process serves the panel link and no client is connected to it: nobody can
+// see the panel (the app is behind another app, or Android's screen is off). The display's
+// swaps are then paced down (kernel/iokit.cpp), as an iPhone draws nothing with its display
+// off. False where this process does not serve the link, or there is no link at all.
+bool unwatched();
 void cursor_image(uint32_t width, uint32_t height, const uint8_t* rgba);
 void cursor_pos(int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t panel_w, uint32_t panel_h,
                 bool visible);

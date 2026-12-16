@@ -160,6 +160,20 @@ struct Shared {
   uint32_t scan_index = 0;
   uint32_t scan_channel_count = 0;
   uint32_t scan_channels[kMaxScanChannels]{};
+  // Android's last scan (report_scan), besides the associated network in report.
+  uint32_t nearby_count = 0;
+  ScanEntry nearby[kMaxScanEntries]{};
+  // What SCAN_RESULT serves: the nearby list as it was at the last SCAN_REQ, so a scan that
+  // arrives while wifid reads one out neither shifts nor cuts its list.
+  uint32_t served_count = 0;
+  ScanEntry served[kMaxScanEntries]{};
+  // Requests for the host, woken on host_gen: iOS's latest request to join another network
+  // (join_request, counted by join_gen) and its scans (scan_gen: Android scans afresh).
+  std::atomic<uint32_t> host_gen{0};
+  std::atomic<uint32_t> join_gen{0};
+  std::atomic<uint32_t> scan_gen{0};
+  uint32_t join_ssid_len = 0;
+  uint8_t join_ssid[32]{};
   SharedEvent events[kEventRingSize]{};
 };
 
@@ -604,17 +618,43 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
       if (!give_guest(req, &ans, sizeof ans)) return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
-    case 11: {  // SCAN_RESULT: yield current network once if it matches requested channels, then EIO
-      uint32_t idx = 0;
-      bool matches = true;
-      uint32_t cur_ch = freq_to_channel(r.frequency);
-      if (g_shared) {
+    case 11: {  // SCAN_RESULT: one network a call, then EIO once the list is exhausted
+      // The list is the associated network first, then the other networks Android's last scan
+      // saw (report_scan), each only when its channel is among the ones the request named.
+      if (!r.powered || !g_shared) return Sys::fail(d::EIO_);
+      Report pick{};
+      bool have = false;
+      {
         shm::Hold hold(g_shared->lock);
-        matches = channel_matches_scan_locked(cur_ch);
-        idx = g_shared->scan_index++;
+        const uint32_t want = g_shared->scan_index++;
+        uint32_t seen = 0;
+        if (assoc && channel_matches_scan_locked(freq_to_channel(r.frequency)) && seen++ == want) {
+          pick = r;
+          have = true;
+        }
+        const uint32_t n = std::min<uint32_t>(g_shared->served_count, kMaxScanEntries);
+        for (uint32_t i = 0; i < n && !have; ++i) {
+          const ScanEntry& e = g_shared->served[i];
+          if (e.ssid_len == 0 || e.ssid_len > 32) continue;
+          // The associated network is listed once, as associated: another access point of the
+          // same network (mesh, the other band) is not a second row.
+          if (assoc && (memcmp(e.bssid, r.bssid, 6) == 0 ||
+                        (e.ssid_len == r.ssid_len && memcmp(e.ssid, r.ssid, e.ssid_len) == 0)))
+            continue;
+          if (!channel_matches_scan_locked(freq_to_channel(e.frequency))) continue;
+          if (seen++ != want) continue;
+          pick.powered = 1;
+          pick.rssi = e.rssi;
+          pick.frequency = e.frequency;
+          pick.ssid_len = e.ssid_len;
+          memcpy(pick.ssid, e.ssid, e.ssid_len);
+          memcpy(pick.bssid, e.bssid, 6);
+          pick.security = e.security <= kSecEap ? e.security : kSecUnknown;
+          have = true;
+        }
       }
-      if (!assoc || !matches || idx > 0) return Sys::fail(d::EIO_);
-      return fill_scan_result(req, r);
+      if (!have) return Sys::fail(d::EIO_);
+      return fill_scan_result(req, pick);
     }
     case 103: {  // CURRENT_NETWORK
       if (!assoc) return Sys::fail(d::ENXIO_);
@@ -633,6 +673,72 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
       ILOG(kMissing, "SIOCGA80211 type=%d val=%d len=%u", req.req_type, req.req_val, req.req_len);
       return Sys::fail(d::EOPNOTSUPP_);
   }
+}
+
+// The SSID an ASSOCIATE names: apple80211_assoc_data has the version (u32), the mode and the
+// two authentication types (u16 each), then ad_ssid_len (u32, at +12) and ad_ssid (at +16).
+bool requested_ssid(const A80211Req& req, uint8_t ssid[32], uint32_t* len) {
+  if (!req.req_data || req.req_len < 48 || !vm::range_in_guest(req.req_data, 48)) return false;
+  uint32_t n = 0;
+  memcpy(&n, gp<uint8_t>(req.req_data) + 12, 4);
+  static bool told = false;  // per process: the layout this firmware sends, without the name
+  if (!told) {
+    told = true;
+    uint32_t version = 0;
+    memcpy(&version, gp<uint8_t>(req.req_data), 4);
+    logf("ikernel: wifi: ASSOCIATE req_len=%u version=%u ssid_len=%u", req.req_len, version, n);
+  }
+  if (n == 0 || n > 32) return false;
+  memcpy(ssid, gp<uint8_t>(req.req_data) + 16, n);
+  *len = n;
+  return true;
+}
+
+// Whether an ASSOCIATE names a network of Android's last scan.
+bool names_nearby(const A80211Req& req) {
+  uint8_t want[32];
+  uint32_t want_len = 0;
+  if (!g_shared || !requested_ssid(req, want, &want_len)) return false;
+  shm::Hold hold(g_shared->lock);
+  const uint32_t n = std::min<uint32_t>(g_shared->nearby_count, kMaxScanEntries);
+  for (uint32_t i = 0; i < n; ++i) {
+    const ScanEntry& e = g_shared->nearby[i];
+    if (e.ssid_len == want_len && memcmp(e.ssid, want, want_len) == 0) return true;
+  }
+  return false;
+}
+
+// An ASSOCIATE for a network other than Android's: hands it to the host (the app opens
+// Android's Wi-Fi picker) and reports nothing, so iOS waits; once Android has joined, report()
+// tells iOS of the new network as of any other change. Only a name of Android's last scan
+// counts, which also keeps a misread request from doing anything. True if handed over.
+bool hand_join_to_host(const A80211Req& req, const Report& r) {
+  uint8_t want[32];
+  uint32_t want_len = 0;
+  // Only while Android is on a network: iOS's auto-join also associates, to a network it knows,
+  // when it finds itself on none (at boot, or while Android roams); that must not open a picker.
+  // A different network asked for while connected is the person choosing it in Settings.
+  if (!g_shared || !r.powered || !r.associated || !requested_ssid(req, want, &want_len)) return false;
+  if (want_len == r.ssid_len && memcmp(want, r.ssid, want_len) == 0) return false;
+  bool nearby = false;
+  {
+    shm::Hold hold(g_shared->lock);
+    const uint32_t n = std::min<uint32_t>(g_shared->nearby_count, kMaxScanEntries);
+    for (uint32_t i = 0; i < n && !nearby; ++i) {
+      const ScanEntry& e = g_shared->nearby[i];
+      nearby = e.ssid_len == want_len && memcmp(e.ssid, want, want_len) == 0;
+    }
+    if (nearby) {
+      g_shared->join_ssid_len = want_len;
+      memcpy(g_shared->join_ssid, want, want_len);
+      g_shared->join_gen.fetch_add(1, std::memory_order_release);
+      g_shared->host_gen.fetch_add(1, std::memory_order_release);
+    }
+  }
+  if (!nearby) return false;
+  shm::futex_wake_all(&g_shared->host_gen);
+  logf("ikernel: wifi: iOS asks to join another network: opening Android's Wi-Fi settings");
+  return true;
 }
 
 Sys handle_set_a80211(const A80211Req& req) {
@@ -660,9 +766,16 @@ Sys handle_set_a80211(const A80211Req& req) {
           g_shared->scan_index = 0;
           g_shared->scan_channel_count = ch_count;
           if (ch_count) memcpy(g_shared->scan_channels, ch_list, ch_count * sizeof(uint32_t));
+          g_shared->served_count = std::min<uint32_t>(g_shared->nearby_count, kMaxScanEntries);
+          memcpy(g_shared->served, g_shared->nearby, g_shared->served_count * sizeof(ScanEntry));
           push_80211_event_locked(kEvtScanDone);
+          // Android scans afresh for the next one (the app rate-limits: Android allows a
+          // foreground app four scans in two minutes).
+          g_shared->scan_gen.fetch_add(1, std::memory_order_release);
+          g_shared->host_gen.fetch_add(1, std::memory_order_release);
         }
         shm::futex_wake_all(&g_shared->event_seq);
+        shm::futex_wake_all(&g_shared->host_gen);
       }
       return Sys::ok();
     }
@@ -673,6 +786,13 @@ Sys handle_set_a80211(const A80211Req& req) {
     case 20: {  // ASSOCIATE: report current host state
       Report r{};
       current(&r);
+      if (hand_join_to_host(req, r)) return Sys::ok();
+      if (!r.associated && names_nearby(req)) {
+        // Android is on no Wi-Fi network, and iOS's auto-join tries one of the scan's: only
+        // Android can join it, so the join fails at once, as a driver's does, rather than
+        // leaving wifid to wait for an association that never comes and try again.
+        return Sys::fail(d::ENXIO_);
+      }
       if (g_shared && r.powered && r.associated) {
         uint32_t eff_addr = 0, eff_mask = 0;
         trap::net_en0_ipv4(&eff_addr, &eff_mask);
@@ -794,6 +914,40 @@ void report(const Report& r) {
          static_cast<unsigned>(r.security), r.rssi, r.frequency, r.link_speed,
          eff_addr ? "present" : "absent");
   }
+}
+
+void report_scan(const ScanEntry* entries, uint32_t count) {
+  if (!g_shared) return;
+  count = std::min(count, kMaxScanEntries);
+  uint32_t prev;
+  {
+    shm::Hold hold(g_shared->lock);
+    prev = g_shared->nearby_count;
+    g_shared->nearby_count = count;
+    if (count) memcpy(g_shared->nearby, entries, count * sizeof(ScanEntry));
+  }
+  // Counts only: this log is shared in bug reports.
+  if (prev != count) logf("ikernel: wifi: %u nearby networks", count);
+}
+
+std::atomic<uint32_t>* join_generation() {
+  return g_shared ? &g_shared->join_gen : nullptr;
+}
+
+std::atomic<uint32_t>* scan_generation() {
+  return g_shared ? &g_shared->scan_gen : nullptr;
+}
+
+std::atomic<uint32_t>* host_generation() {
+  return g_shared ? &g_shared->host_gen : nullptr;
+}
+
+uint32_t join_request(uint8_t ssid[32]) {
+  if (!g_shared) return 0;
+  shm::Hold hold(g_shared->lock);
+  const uint32_t n = std::min<uint32_t>(g_shared->join_ssid_len, 32);
+  memcpy(ssid, g_shared->join_ssid, n);
+  return n;
 }
 
 void current(Report* out) {
