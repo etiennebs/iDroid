@@ -439,6 +439,68 @@ static constexpr uint16_t kSupportedFreqs[] = {
 };
 constexpr size_t kNumSupportedFreqs = sizeof(kSupportedFreqs) / sizeof(kSupportedFreqs[0]);
 
+}  // namespace
+}  // namespace idroid::wifi
+namespace idroid { extern char g_exe_path[1024]; }
+namespace idroid::wifi {
+namespace {
+
+// ---- What iOS asks of the Wi-Fi bridge, in the log (kinds and counts only: the log is
+// shared in bug reports, so no network's name or address). Per process, a few lines a boot. ----
+
+const char* exe_base() {
+  const char* s = strrchr(g_exe_path, '/');
+  return s ? s + 1 : g_exe_path;
+}
+
+// A request type this bridge does not answer, once per type and process.
+void note_unanswered(bool get, uint32_t type, uint32_t len) {
+  static uint64_t seen[8];  // types 0..511
+  if (type < 512) {
+    uint64_t bit = 1ull << (type % 64);
+    if (seen[type / 64] & bit) return;
+    seen[type / 64] |= bit;
+  }
+  logf("ikernel: wifi: %s asks %s type %u (len %u), not answered", exe_base(),
+       get ? "SIOCGA80211" : "SIOCSA80211", type, len);
+}
+
+// One scan's reading: the request (SCAN_REQ or SCAN_REQ_MULTIPLE) and how many networks
+// SCAN_RESULT then gave before its end, the first kScanTraces of them a process makes.
+constexpr uint32_t kScanTraces = 12;
+struct ScanTrace {
+  bool open = false;
+  uint32_t type = 0, channels = 0, served = 0, logged = 0;
+};
+ScanTrace g_trace;
+
+void trace_scan_request(uint32_t type, uint32_t channels) {
+  if (g_trace.open && g_trace.logged < kScanTraces) {
+    ++g_trace.logged;
+    logf("ikernel: wifi: %s scanned again before reading the last scan to its end (%u read)",
+         exe_base(), g_trace.served);
+  }
+  g_trace.open = true;
+  g_trace.type = type;
+  g_trace.channels = channels;
+  g_trace.served = 0;
+}
+
+void trace_scan_result(bool given, uint32_t nearby, uint32_t req_len) {
+  if (given) {
+    ++g_trace.served;
+    return;
+  }
+  if (!g_trace.open || g_trace.logged >= kScanTraces) {
+    g_trace.open = false;
+    return;
+  }
+  g_trace.open = false;
+  ++g_trace.logged;
+  logf("ikernel: wifi: %s scanned (type %u, %u channels): read %u networks of %u nearby (len %u)",
+       exe_base(), g_trace.type, g_trace.channels, g_trace.served, nearby, req_len);
+}
+
 bool channel_matches_scan_locked(uint32_t ch) {
   if (g_shared->scan_channel_count == 0) return true;
   for (uint32_t i = 0; i < g_shared->scan_channel_count; ++i)
@@ -621,9 +683,13 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
     case 11: {  // SCAN_RESULT: one network a call, then EIO once the list is exhausted
       // The list is the associated network first, then the other networks Android's last scan
       // saw (report_scan), each only when its channel is among the ones the request named.
-      if (!r.powered || !g_shared) return Sys::fail(d::EIO_);
+      if (!r.powered || !g_shared) {
+        trace_scan_result(false, 0, req.req_len);
+        return Sys::fail(d::EIO_);
+      }
       Report pick{};
       bool have = false;
+      uint32_t nearby_now = 0;
       {
         shm::Hold hold(g_shared->lock);
         const uint32_t want = g_shared->scan_index++;
@@ -633,6 +699,7 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
           have = true;
         }
         const uint32_t n = std::min<uint32_t>(g_shared->served_count, kMaxScanEntries);
+        nearby_now = n;
         for (uint32_t i = 0; i < n && !have; ++i) {
           const ScanEntry& e = g_shared->served[i];
           if (e.ssid_len == 0 || e.ssid_len > 32) continue;
@@ -653,6 +720,14 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
           have = true;
         }
       }
+      if (have && (!req.req_data || req.req_len < 0x90)) {
+        static bool told = false;
+        if (!told) {
+          told = true;
+          logf("ikernel: wifi: %s reads a scan result into %u bytes: too small", exe_base(), req.req_len);
+        }
+      }
+      trace_scan_result(have, nearby_now, req.req_len);
       if (!have) return Sys::fail(d::EIO_);
       return fill_scan_result(req, pick);
     }
@@ -671,6 +746,7 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
     }
     default:
       ILOG(kMissing, "SIOCGA80211 type=%d val=%d len=%u", req.req_type, req.req_val, req.req_len);
+      note_unanswered(true, req.req_type, req.req_len);
       return Sys::fail(d::EOPNOTSUPP_);
   }
 }
@@ -760,6 +836,7 @@ Sys handle_set_a80211(const A80211Req& req) {
           ch_list[i] = ch.channel;
         }
       }
+      trace_scan_request(req.req_type, ch_count);
       if (g_shared) {
         {
           shm::Hold hold(g_shared->lock);
@@ -821,6 +898,7 @@ Sys handle_set_a80211(const A80211Req& req) {
       return Sys::ok();
     default:
       ILOG(kMissing, "SIOCSA80211 type=%d val=%d len=%u", req.req_type, req.req_val, req.req_len);
+      note_unanswered(false, req.req_type, req.req_len);
       return Sys::ok();
   }
 }
@@ -1066,6 +1144,12 @@ bool handle_ioctl(int /*fd*/, uint32_t cmd, uint64_t arg, Sys* out) {
     memcpy(&req, gp<void>(arg), sizeof req);
     req.if_name[15] = 0;
     if (strcmp(req.if_name, "en0") != 0) {
+      static bool told = false;  // an interface name is no one's data
+      if (!told) {
+        told = true;
+        logf("ikernel: wifi: %s asks for interface %s (type %u): only en0 is answered", exe_base(),
+             req.if_name, req.req_type);
+      }
       *out = Sys::fail(d::ENXIO_);
       return true;
     }

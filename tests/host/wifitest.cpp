@@ -41,6 +41,7 @@
 namespace idroid {
 
 uint32_t g_log_mask = 0;
+char g_exe_path[1024] = "/usr/sbin/wifitest";
 
 void logf(const char* fmt, ...) {
   va_list ap;

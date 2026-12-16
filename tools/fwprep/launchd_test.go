@@ -161,9 +161,10 @@ func TestDNSJob(t *testing.T) {
 // v12 intelligentroutingd and generativeexperiencesd, v13 kept the iPad's fairplayd.A2, v14
 // the App Store's daemons, v15 duetexpertd and mobileassetd, v16 the Apple Account, iCloud
 // and Find My services, v17 bookassetd, v18 the Wallet and Screen Time widgets' data
-// services, and v19 dmd (which ScreenTimeAgent connects to).
+// services, v19 dmd (which ScreenTimeAgent connects to), v20 homed, v21 biomed and
+// spotlight.IndexAgent, and v22 searchd and corespotlightservice (Spotlight's search).
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -220,6 +221,7 @@ func repruneRoot(t *testing.T, stamp string, fresh bool) {
 		"com.apple.icloud.searchpartyd",
 		"com.apple.financed", "com.apple.ScreenTimeAgent", "com.apple.dmd", "com.apple.homed",
 		"com.apple.biomed", "com.apple.spotlight.IndexAgent",
+		"com.apple.searchd", "com.apple.corespotlightservice",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	original := map[string]any{
@@ -833,6 +835,63 @@ func TestBookassetdReenabled(t *testing.T) {
 	for _, eager := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
 		if _, present := job[eager]; present {
 			t.Errorf("%s kept eager key %s after prune", label, eager)
+		}
+	}
+}
+
+// Spotlight's search daemons are back on a phone that had them disabled, and only on demand;
+// its knowledge indexers and server suggestions stay off. A watch keeps all of them disabled.
+func TestSpotlightSearchOnDemand(t *testing.T) {
+	search := []string{"com.apple.searchd", "com.apple.corespotlightservice"}
+	knowledge := []string{"com.apple.spotlightknowledged", "com.apple.spotlightknowledged.updater", "com.apple.parsecd"}
+	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
+	for _, watch := range []bool{false, true} {
+		db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
+		if err := os.MkdirAll(db, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		old := map[string]any{}
+		for _, l := range search {
+			old[l] = true
+		}
+		if err := writePlist(filepath.Join(db, "disabled.plist"), old); err != nil {
+			t.Fatal(err)
+		}
+		if err := disableDaemons(db, watch); err != nil {
+			t.Fatal(err)
+		}
+		var disabled map[string]any
+		raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		jobs := map[string]any{}
+		for _, l := range append(append([]string{}, search...), knowledge...) {
+			jobs[jobKey(l)] = map[string]any{
+				"Label": l, "RunAtLoad": true, "KeepAlive": true,
+				"LaunchEvents": map[string]any{"com.apple.xpc.activity": map[string]any{}},
+				"MachServices": map[string]any{l: true}}
+		}
+		pruneLaunchdDocFor(map[string]any{"LaunchDaemons": jobs}, watch)
+		for _, l := range search {
+			if _, off := disabled[l]; off != watch {
+				t.Errorf("watch %t: %s disabled %t", watch, l, off)
+			}
+			job, kept := jobs[jobKey(l)].(map[string]any)
+			if kept == watch {
+				t.Errorf("watch %t: %s job kept %t", watch, l, kept)
+			}
+			if want := map[string]any{"Label": l, "MachServices": map[string]any{l: true}}; kept && !reflect.DeepEqual(job, want) {
+				t.Errorf("%s job = %#v, want its Mach services only on demand", l, job)
+			}
+		}
+		for _, l := range knowledge {
+			if disabled[l] != true || jobs[jobKey(l)] != nil {
+				t.Errorf("watch %t: %s not disabled", watch, l)
+			}
 		}
 	}
 }

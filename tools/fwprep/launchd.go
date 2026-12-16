@@ -15,14 +15,14 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v22\n"
+const launchdPruneVersion = "p1-2-v23\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
 // Apple Watch/Vision companion services, always-crashing daemons, background telemetry /
 // proactive / Duet schedulers, and non-essential system services (Siri/AI,
 // cellular/telephony, iCloud/Apple ID/Store/Wallet, Find My/Health, Screen Time/MDM,
-// Continuity/AirDrop, widgets/Spotlight) that no foreground iOS app depends on.
+// Continuity/AirDrop, Spotlight's knowledge indexers) that no foreground iOS app depends on.
 //
 // Daemons whose live clients retry-loop on bootstrap_look_up or break Home Screen boot
 // (bluetoothd, wifid, WirelessRadioManager, PerfPowerServices, seld, aonsensed,
@@ -205,11 +205,9 @@ var launchdDisabledLabels = []string{
 	"com.apple.pfd",
 	"com.apple.mediaanalysisd",
 
-	// Widgets / Spotlight / Accessibility / Background indexers.
-	"com.apple.searchd",
+	// Widgets / Accessibility / Background indexers.
 	"com.apple.AccessibilityUIServer",
 	"com.apple.accessibility.axassetsd",
-	"com.apple.corespotlightservice",
 	"com.apple.siriappintentsd",
 	"com.apple.remoteappintentsd",
 	"com.apple.contacts.postersyncd",
@@ -312,9 +310,19 @@ var accountServiceLabels = []string{
 //	com.apple.biomed, com.apple.spotlight.IndexAgent: assetsd reconnects to both services
 //	in a tight loop when they are disabled, keeping assetsd and launchd spinning on CPU.
 //	Both start on demand only.
+//	com.apple.searchd, com.apple.corespotlightservice: Spotlight's search. searchd keeps the
+//	index stores (index.spotlightV2) and answers the queries made of them (#1270), and
+//	corespotlightservice serves CoreSpotlight, through which apps index and search: with both
+//	disabled every search comes back empty, in Settings' search field (Settings' panes are
+//	items of that index) and the Home Screen's Spotlight alike. On demand only, so none of
+//	their own indexing activities starts them; a client still asks for searchd soon after
+//	boot. spotlightknowledged (the knowledge and semantic indexes) and parsecd (server
+//	suggestions) stay disabled: a search by name needs neither.
 var launchdReenabledLabels = append([]string{
 	"com.apple.biomed",
 	"com.apple.spotlight.IndexAgent",
+	"com.apple.searchd",
+	"com.apple.corespotlightservice",
 	"com.apple.homed",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -508,10 +516,13 @@ var watchOwnLabels = map[string]bool{
 
 // Disabled on a watch only: healthlited asserts the Mach timebase is the Apple chips' 125/3,
 // and here the guest reads the host's counter, whose rate is the host's. locationd: a watch's
-// registry has no motion sensors to serve (registry.go), and it was never run there.
+// registry has no motion sensors to serve (registry.go), and it was never run there. The
+// Spotlight daemons came back for the phone's searches, and were never run on a watch either.
 var watchDisabledLabels = []string{
 	"com.apple.biomed",
 	"com.apple.spotlight.IndexAgent",
+	"com.apple.searchd",
+	"com.apple.corespotlightservice",
 	"com.apple.homed",
 	"com.apple.healthlited",
 	"com.apple.locationd",

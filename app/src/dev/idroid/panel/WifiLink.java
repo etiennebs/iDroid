@@ -102,6 +102,7 @@ final class WifiLink {
     private long connectedAt;                    // lock: when the current connection was made
     private int quickLosses;                     // lock: connections that ended within a second
     private boolean warnedScanAccess;
+    private String lastSeen;                     // lock: the last state logged
     private LocalSocket socket;
     private boolean started;
     private int sessionGen;
@@ -612,6 +613,7 @@ final class WifiLink {
         }
     }
 
+    @SuppressWarnings("deprecation")  // getAllNetworks: the lookup where the callbacks told nothing
     private void publish() {
         ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
         WifiManager wm = app.getSystemService(WifiManager.class);
@@ -639,6 +641,24 @@ final class WifiLink {
                 props = chosen.props;
             }
         }
+        String source = caps != null ? "callbacks" : null;
+        if (caps == null && cm != null) {
+            // The callbacks told of no Wi-Fi network (seen on a Galaxy S25, Android 17, while it
+            // was on one): ask for the networks there are now, as a lookup.
+            try {
+                for (Network n : cm.getAllNetworks()) {
+                    NetworkCapabilities c = cm.getNetworkCapabilities(n);
+                    if (c == null || !c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+                        continue;
+                    caps = c;
+                    props = cm.getLinkProperties(n);
+                    source = "a lookup";
+                    if (n.equals(active)) break;
+                }
+            } catch (SecurityException ignored) {
+            }
+        }
         boolean associated = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
         if (associated) powered = true;
 
@@ -650,6 +670,16 @@ final class WifiLink {
         byte[] bssidBytes = FALLBACK_BSSID;
 
         WifiInfo info = currentWifiInfo(caps);
+        // What Android gave, when that changes (no names or addresses: logs are shared).
+        String seen = "wifi: Android's Wi-Fi " + (powered ? "on" : "off") + ", "
+                + (associated ? "on a network (from " + source + ")" : "on no network")
+                + ", details " + (info == null ? "none" : info.getRssi() > -127 ? "given" : "withheld");
+        synchronized (lock) {
+            if (!seen.equals(lastSeen)) {
+                lastSeen = seen;
+                android.util.Log.i("iDroid", seen);
+            }
+        }
         if (info != null) {
             int r = info.getRssi();
             if (r > -120 && r < 0) rssi = r;

@@ -590,7 +590,33 @@ final class Gpu {
         int limit = RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
+        logRates(c, small, limit, allowed);
         return o;
+    }
+
+    /**
+     * Says in the log what the boot's rate was made of: the screen's modes at its resolution, the
+     * peak the system allows, battery saver, Settings' limit. A screen that can do 120 Hz and
+     * a boot at 60 is one of those, and this line says which.
+     */
+    private static void logRates(Context c, boolean small, int limit, float allowed) {
+        StringBuilder modes = new StringBuilder();
+        DisplayManager dm = c.getSystemService(DisplayManager.class);
+        Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        if (d != null && d.getMode() != null) {
+            Display.Mode now = d.getMode();
+            for (Display.Mode m : d.getSupportedModes())
+                if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight())
+                    modes.append(modes.length() == 0 ? "" : ",").append(Math.round(m.getRefreshRate()));
+            modes.append(" Hz at ").append(now.getPhysicalWidth()).append('x').append(now.getPhysicalHeight())
+                    .append(", now ").append(Math.round(now.getRefreshRate()));
+        }
+        float peak = Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
+        android.os.PowerManager pm = c.getSystemService(android.os.PowerManager.class);
+        boolean saver = pm != null && pm.isPowerSaveMode();
+        Log.i(TAG, "refresh: modes " + modes + "; peak " + Math.round(peak) + (saver ? "; battery saver on" : "")
+                + (small ? "; small GPU" : "") + (limit > 0 ? "; Settings' limit " + limit : "")
+                + " -> " + Math.round(allowed) + " Hz");
     }
 
     /**

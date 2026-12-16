@@ -740,11 +740,20 @@ void shed_under_pressure() {
   // widget extension), so not the same path twice in 20 s: re-killing it each second is churn,
   // not relief. Capacity 512 (> 20 s * 16 severe kills/s = 320), only expired slots reused,
   // and entries are recorded only after a successful kill.
+  //
+  // Above 12% available the shedding is the soft kind (much swap, or many extensions alive):
+  // there memory is tight, not short, and a widget shed comes back at chronod's next reload.
+  // Shed again 20 s later, it made a loop of launch, render and kill (on a Galaxy S25 with
+  // 3.5 of 11 GB available and Samsung's swap in use, 111 kills in 12 minutes, the same
+  // widgets each time): work and battery for no memory. Those wait three minutes.
   constexpr int kCooldownCap = 512;
   constexpr int64_t kCooldownNs = 20000000000LL;
+  constexpr int64_t kSoftCooldownNs = 180000000000LL;
+  const int64_t cooldown = pct < 12 ? kCooldownNs : kSoftCooldownNs;
   static struct {
     uint64_t hash;
-    int64_t at_ns;
+    int64_t at_ns;     // when it was shed
+    int64_t until_ns;  // the slot is free after it (the cooldown it was shed under)
   } shed[kCooldownCap];
   const int budget = severe ? 16 : 8;
   int killed = 0;
@@ -760,11 +769,12 @@ void shed_under_pressure() {
       bool recent = false;
       int free_slot = -1;
       for (int j = 0; j < kCooldownCap; ++j) {
-        if (shed[j].hash == vh && now - shed[j].at_ns < kCooldownNs) {
+        // Spared for the cooldown of the pressure now: a severe turn takes it again at 20 s.
+        if (shed[j].hash == vh && now - shed[j].at_ns < cooldown) {
           recent = true;
           break;
         }
-        if (free_slot < 0 && (shed[j].hash == 0 || now - shed[j].at_ns >= kCooldownNs))
+        if (free_slot < 0 && (shed[j].hash == 0 || now >= shed[j].until_ns))
           free_slot = j;
       }
       if (recent) continue;
@@ -773,6 +783,7 @@ void shed_under_pressure() {
       if (free_slot >= 0) {
         shed[free_slot].hash = vh;
         shed[free_slot].at_ns = now;
+        shed[free_slot].until_ns = now + cooldown;
       }
       logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)",
            victims[i].pid, victims[i].path, victims[i].host, g->mem_level.load(), avail_kb, total_kb);

@@ -200,9 +200,10 @@ var codePatches = []codePatch{
 		words: []uint32{0xB5000099, branch(0x2270457BC, 0x22813F3C0) | 0x80000000,
 			0xAA1F03F7, branch(0x2270457C4, 0x227045888)}},
 	// SpringBoardHome's App Library normally uses Spotlight, whose
-	// indexers are disabled in launchd.go. In _setupLibrary load the
+	// searchd runs only on demand (launchd.go). In _setupLibrary load the
 	// SBHIconLibraryPredicateQueryEngine class from the 24B156 ObjC
-	// class list (0x1E181BD08) to search the icon model locally.
+	// class list (0x1E181BD08) to search the icon model locally, which
+	// needs no Spotlight index.
 	{addr: 0x1C5B15168, phone: true, sum: "b0c79a243ffeb5d6ee97e482931b92dfe3b5e0f526decef9d8d7066d70e32da5",
 		words: []uint32{0xD00DE828, 0xF9468500}},
 }

@@ -121,6 +121,7 @@ void brightness(uint32_t) {}
 void sensor_interval(Sensor, uint32_t) {}
 void set_scanout(bool (*)(Picture*), void (*)()) {}
 void changed(bool) { ++g_changed_calls; }
+bool unwatched() { return false; }  // a viewer is always there: swaps are never paced here
 void cursor_image(uint32_t w, uint32_t h, const uint8_t* rgba) {
   ++g_cursor_rec.img_calls;
   g_cursor_rec.img_w = w;
