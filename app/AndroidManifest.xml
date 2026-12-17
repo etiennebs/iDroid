@@ -30,6 +30,12 @@
          front: asked at the first start, never in the background. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Shizuku (ShizukuLink): its server hands its binder to apps that ask for this, and iDroid
+         looks for its manager app (a package an app must name to see, from Android 11 on). -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
 
     <application
         android:name=".IdroidApp"
@@ -39,6 +45,8 @@
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Panel">
+        <!-- Lists iDroid in Shizuku's own list of apps, to allow or deny there too. -->
+        <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -74,6 +82,14 @@
             android:authorities="dev.idroid.panel.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- Where Shizuku's server (shell) hands iDroid its binder (ShizukuProvider). Only shell and
+             the system hold the permission. -->
+        <provider
+            android:name=".ShizukuProvider"
+            android:authorities="dev.idroid.panel.shizuku"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
         <!-- iOS kept running while the app is elsewhere (BackgroundService). -->
         <service
             android:name=".BackgroundService"

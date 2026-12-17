@@ -791,6 +791,83 @@ void shed_under_pressure() {
   }
 }
 
+// Where the processor's time goes, in the log: every kCpuWindowS seconds, the guest processes
+// that used the most of it in that window, by name (p_comm), as a share of one core. Battery
+// work needs it: which daemon spins, which widget re-renders, what runs with the screen off.
+// From pid 1, which polls its children anyway; one read of /proc/<host>/stat per process.
+void account_cpu() {
+  constexpr int64_t kCpuWindowS = 120;
+  constexpr int kTop = 8;
+  static int64_t window_start_ns = 0;
+  struct Seen {
+    int32_t host;
+    uint64_t ticks;
+  };
+  static thread_local Seen before[kMaxProcs];
+  static int n_before = 0;
+  const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (window_start_ns && now - window_start_ns < kCpuWindowS * 1000000000LL) return;
+  const bool first = window_start_ns == 0;
+  const double window_s = first ? 0 : double(now - window_start_ns) / 1e9;
+  window_start_ns = now;
+
+  struct Row {
+    int32_t host;
+    uint64_t ticks;
+    uint64_t used;
+    char comm[17];
+  };
+  static thread_local Row rows[kMaxProcs];
+  int n = 0;
+  {
+    shm::Hold h(g->lock);
+    for (const auto& p : g->procs) {
+      if (!p.used || p.exited || p.host_pid <= 0 || n >= kMaxProcs) continue;
+      rows[n].host = p.host_pid;
+      rows[n].ticks = 0;
+      rows[n].used = 0;
+      snprintf(rows[n].comm, sizeof rows[n].comm, "%s", p.comm);
+      ++n;
+    }
+  }
+  uint64_t total = 0;
+  for (int i = 0; i < n; ++i) {
+    char path[48];
+    snprintf(path, sizeof path, "/proc/%d/stat", rows[i].host);
+    FILE* f = fopen(path, "re");
+    if (!f) continue;
+    char buf[512];
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[got] = 0;
+    // Fields after the command's closing parenthesis: state is the 3rd, utime the 14th, stime the 15th.
+    const char* rp = strrchr(buf, ')');
+    if (!rp) continue;
+    unsigned long long ut = 0, st = 0;
+    if (sscanf(rp + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &ut, &st) != 2) continue;
+    rows[i].ticks = ut + st;
+    for (int j = 0; j < n_before; ++j)
+      if (before[j].host == rows[i].host) {
+        if (rows[i].ticks >= before[j].ticks) rows[i].used = rows[i].ticks - before[j].ticks;
+        break;
+      }
+    total += rows[i].used;
+  }
+  n_before = 0;
+  for (int i = 0; i < n; ++i) before[n_before++] = {rows[i].host, rows[i].ticks};
+  if (first || window_s <= 0) return;
+  std::sort(rows, rows + n, [](const Row& a, const Row& b) { return a.used > b.used; });
+  const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
+  char line[512];
+  int len = snprintf(line, sizeof line, "ikernel: cpu: %.0f s, %d processes, %.1f%% of a core in all:",
+                     window_s, n, 100.0 * double(total) / double(hz) / window_s);
+  for (int i = 0; i < n && i < kTop && rows[i].used > 0 && len < static_cast<int>(sizeof line) - 40; ++i)
+    len += snprintf(line + len, sizeof line - len, " %s %.1f%%", rows[i].comm,
+                    100.0 * double(rows[i].used) / double(hz) / window_s);
+  logf("%s", line);
+}
+
 }  // namespace
 
 // A process that is killed (SIGKILL from another guest, from Android, a crash inside the
@@ -835,7 +912,10 @@ bool poll_children() {
     torch::release_process(static_cast<int32_t>(kids[i].host));
     shm::wake_all(&g->events);
   }
-  if (self().pid == 1) shed_under_pressure();
+  if (self().pid == 1) {
+    shed_under_pressure();
+    account_cpu();
+  }
   return running;
 }
 

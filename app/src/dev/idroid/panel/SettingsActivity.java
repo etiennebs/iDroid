@@ -372,11 +372,15 @@ public final class SettingsActivity extends Activity {
                     });
         }
         if (current.ios()) {
-            // GestureLock: pinning keeps the top and bottom swipes in iOS (#87).
+            // GestureLock: pinning, or with Shizuku the status bar's flags (SystemBars), keeps the
+            // top and bottom swipes in iOS (#87).
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            ui.switchRow(g, getString(R.string.settings_gesture_pin), getString(R.string.settings_gesture_pin_detail),
+            ui.switchRow(g, getString(R.string.settings_gesture_pin),
+                    getString(SystemBars.usable() ? R.string.settings_gesture_pin_detail_shizuku
+                            : R.string.settings_gesture_pin_detail),
                     prefs.getBoolean(GestureLock.PIN, true),
                     (button, checked) -> prefs.edit().putBoolean(GestureLock.PIN, checked).apply());
+            ShizukuSettings.row(this, ui, g);
         }
         if (current == Device.PAD) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
@@ -521,6 +525,16 @@ public final class SettingsActivity extends Activity {
                     });
         }
         g = group(null);
+        if (ControlsGuide.applies(this))
+            row(g, getString(R.string.controls_settings_row), getString(R.string.controls_settings_row_detail),
+                    v -> ControlsGuide.show(this));
+        if (current.ios()) {
+            // IosSleep: iOS stops a while after its screen is out of sight (battery).
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            ui.switchRow(g, getString(R.string.settings_ios_sleep), getString(R.string.settings_ios_sleep_detail),
+                    IosSleep.delaySeconds(this) > 0,
+                    (button, checked) -> prefs.edit().putInt(IosSleep.PREF, checked ? IosSleep.DEFAULT_SECONDS : 0).apply());
+        }
         ui.switchRow(g, getString(R.string.settings_performance),
                 getString(R.string.settings_performance_detail), PerformanceOverlay.enabled(this),
                 (button, checked) -> PerformanceOverlay.setEnabled(this, checked));

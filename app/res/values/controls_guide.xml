@@ -1,0 +1,49 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- ControlsGuide: how iOS's and Android's controls share the phone. A step of the first-run
+         guide (SetupActivity) before the firmware, and a page opened from Settings later. -->
+    <string name="controls_title">How iDroid\'s controls work</string>
+    <string name="controls_settings_row">How to use iDroid</string>
+    <string name="controls_settings_row_detail">Screen pinning, Shizuku mode, leaving iOS, screenshots</string>
+    <string name="controls_open">How iDroid\'s controls work</string>
+    <string name="controls_done">Done</string>
+    <string name="controls_intro">iOS fills the whole screen, so some of Android\'s own controls work differently while it runs. Set up screen pinning now and the first start is ready to go. You can read this again later in iDroid\'s Settings.</string>
+
+    <string name="controls_pin_heading">1. Turn on screen pinning</string>
+    <string name="controls_pin_samsung">On this Galaxy, open <b>Settings → Security and privacy → More security settings → Pin app</b> and turn it on.</string>
+    <string name="controls_pin_generic">On this phone, open <b>Settings → Security → App pinning</b> (on some phones <b>Screen pinning</b>, under Security → Advanced or More security settings) and turn it on.</string>
+    <string name="controls_pin_other_generic">Other Android phones: Settings → Security → App pinning.</string>
+    <string name="controls_pin_other_samsung">On a Samsung Galaxy: Settings → Security and privacy → More security settings → Pin app.</string>
+    <string name="controls_pin_accept">When iOS starts, Android asks <b>Pin iDroid?</b> Tap <b>Pin</b> (or <b>Got it</b>). Swipes from the top and bottom edges then belong to iOS: Home, Control Center and Notification Center. Android asks again each time iOS starts and when you switch back to iOS\'s controls.</string>
+    <string name="controls_pin_open">Open security settings</string>
+    <string name="controls_pin_state">Screen pinning</string>
+    <string name="controls_pin_on">On</string>
+    <string name="controls_pin_off">Off. Turn it on before the first start.</string>
+
+    <string name="controls_shizuku_heading">2. Shizuku mode (optional, recommended)</string>
+    <string name="controls_shizuku_body">Pinning keeps most swipes in iOS. With <b>Shizuku</b>, iDroid blocks Android\'s Home and Recents gestures and the notification shade completely while iOS runs (Android does not let Back be blocked in gesture navigation: a swipe in from the left edge goes to iOS as its own swipe back).\n\n1. Install Shizuku from the Play Store or from its GitHub releases page.\n2. Turn on Developer options: <b>Settings → About phone → Software information</b>, then tap <b>Build number</b> 7 times (other phones: About phone → Build number).\n3. In <b>Settings → Developer options</b>, turn on <b>Wireless debugging</b>. Wi-Fi has to be on.\n4. In Shizuku, tap <b>Pairing</b> under <b>Start via Wireless debugging</b>. Then, in Wireless debugging, tap <b>Pair device with pairing code</b> and type the code into Shizuku\'s notification.\n5. Back in Shizuku, tap <b>Start</b>.\n6. When iDroid asks for Shizuku access, tap <b>Allow</b>.</string>
+    <string name="controls_shizuku_note">Shizuku stops when the phone restarts: start it again in Shizuku (step 5) before you open iOS. Without it, iDroid falls back to screen pinning.</string>
+    <string name="controls_shizuku_get">Get Shizuku</string>
+    <string name="controls_shizuku_github">Shizuku on GitHub</string>
+    <string name="controls_open_developer">Open Developer options</string>
+
+    <string name="controls_leave_heading">3. Getting Android\'s controls back</string>
+    <string name="controls_leave_body">Hold <b>both volume buttons for 3 seconds</b>. The phone vibrates and a message says Android\'s controls are on: Android\'s bars come back, pinning ends and Back leaves iDroid. Hold both volume buttons for 3 seconds again to give the screen back to iOS.</string>
+    <string name="controls_leave_escape">Android\'s own way out of pinning always works too: swipe up from the bottom and hold, or with navigation buttons, touch and hold Back and Recents together.</string>
+
+    <string name="controls_buttons_heading">4. Buttons and gestures in iOS</string>
+    <string name="controls_buttons_body">• <b>Screenshot:</b> press both volume buttons together and let go at once. It is saved in iOS\'s Photos. To get it onto Android, share it to <b>Save to Files → On My iPhone → Send to Android</b>: it appears in Android\'s Download/iOS folder.\n• <b>Volume buttons</b> are the iPhone\'s volume buttons.\n• With pinning or Shizuku mode, swipes from the edges are iOS\'s: up from the bottom for Home, down from the top right for Control Center, down from the top left for Notification Center.\n• A swipe in from the left edge is iOS\'s own swipe back. Back from the right edge, or Android\'s Back button, goes to iOS\'s Home Screen.</string>
+
+    <string name="controls_wifi_heading">5. Wi-Fi and location in iOS</string>
+    <string name="controls_wifi_body">The networks in iOS\'s <b>Settings → Wi-Fi</b> are the ones Android finds. Android only shares that list with an app that has the <b>precise location</b> permission, and only while <b>Location</b> is on.</string>
+    <string name="controls_location_state">Precise location</string>
+    <string name="controls_location_granted">Allowed</string>
+    <string name="controls_location_approximate">Approximate only. Allow precise location for the Wi-Fi list.</string>
+    <string name="controls_location_denied">Not allowed. The Wi-Fi list in iOS stays empty.</string>
+    <string name="controls_location_allow">Allow precise location</string>
+    <string name="controls_location_on_state">Location</string>
+    <string name="controls_location_on">On</string>
+    <string name="controls_location_off">Off. Turn it on for the Wi-Fi list.</string>
+    <string name="controls_location_open">Open location settings</string>
+    <string name="controls_app_settings">Open iDroid\'s app info</string>
+</resources>

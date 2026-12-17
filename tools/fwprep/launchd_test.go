@@ -162,9 +162,10 @@ func TestDNSJob(t *testing.T) {
 // the App Store's daemons, v15 duetexpertd and mobileassetd, v16 the Apple Account, iCloud
 // and Find My services, v17 bookassetd, v18 the Wallet and Screen Time widgets' data
 // services, v19 dmd (which ScreenTimeAgent connects to), v20 homed, v21 biomed and
-// spotlight.IndexAgent, and v22 searchd and corespotlightservice (Spotlight's search).
+// spotlight.IndexAgent, v22 searchd and corespotlightservice (Spotlight's search), and v23
+// spotlightknowledged.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -221,7 +222,7 @@ func repruneRoot(t *testing.T, stamp string, fresh bool) {
 		"com.apple.icloud.searchpartyd",
 		"com.apple.financed", "com.apple.ScreenTimeAgent", "com.apple.dmd", "com.apple.homed",
 		"com.apple.biomed", "com.apple.spotlight.IndexAgent",
-		"com.apple.searchd", "com.apple.corespotlightservice",
+		"com.apple.searchd", "com.apple.corespotlightservice", "com.apple.spotlightknowledged",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	original := map[string]any{
@@ -842,8 +843,8 @@ func TestBookassetdReenabled(t *testing.T) {
 // Spotlight's search daemons are back on a phone that had them disabled, and only on demand;
 // its knowledge indexers and server suggestions stay off. A watch keeps all of them disabled.
 func TestSpotlightSearchOnDemand(t *testing.T) {
-	search := []string{"com.apple.searchd", "com.apple.corespotlightservice"}
-	knowledge := []string{"com.apple.spotlightknowledged", "com.apple.spotlightknowledged.updater", "com.apple.parsecd"}
+	search := []string{"com.apple.searchd", "com.apple.corespotlightservice", "com.apple.spotlightknowledged"}
+	knowledge := []string{"com.apple.spotlightknowledged.updater", "com.apple.parsecd"}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	for _, watch := range []bool{false, true} {
 		db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")

@@ -48,11 +48,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * over the rim of this screen is at the panel's edge (how iOS tells edge swipes such as
  * the one that goes Home). If iOS turns the panel off, a touch is the side button.
  *
- * While iOS is not there the panel shows the boot animation instead. It starts when iOS
- * has been missing for a moment (so not when the app comes back to a running system), plays
- * its story once and holds its last picture, and stays until iOS's Home Screen is up, so
- * iOS's own boot screen (the Apple logo) never shows; then the panel fades in over it. A touch
- * then cuts the story short.
+ * While iOS is not there the panel shows a boot screen instead. On an iPhone or iPad it is
+ * what the real one shows: its logo, white on black (BootLogo: drawn with the system font of the
+ * user's own firmware; black where there is none), with a thin bar under it only during the
+ * first start, which takes minutes; nothing of this app's own. A watch and a Mac keep the
+ * boot animation (BootAnimation), which plays its story once and holds its last picture. The
+ * screen starts when iOS has been missing for a moment (so not when the app comes back to a
+ * running system) and stays until iOS's Home Screen is up; then the panel fades in over it.
+ * A touch then cuts the animation's story short.
  *
  * When the Home Screen is up: iOS says it has finished starting (onReady), and the Apple logo
  * still stands, still, for a second or so. Then iOS takes it away, moving: the frames that
@@ -132,6 +135,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final long SPLASH_AFTER_MS = 300, SPLASH_FADE_MS = 500;
     /** How wide the robot is, of the panel. */
     private static final float SPLASH_WIDTH = 0.22f;
+    /** How wide the logo stands, of the panel's shorter side: as on an iPhone's, and an iPad's, boot screen. */
+    private static final float LOGO_PHONE = 0.19f, LOGO_PAD = 0.13f;
+    /** The first start's bar: how far it is along after so long (it never claims to be done before iOS is). */
+    private static final float FIRST_BOOT_TAU_MS = 60_000f;
+    private static final long BAR_REDRAW_MS = 500;
     /** How long iOS may take to say it is ready, once there (the first boot of a Data volume takes minutes). */
     private static final long READY_AT_LATEST_MS = 120_000;
     /** A watch's system has nothing of ours in it to say so: it is taken to be up this long after it is there. */
@@ -260,6 +268,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private PanelLink link;
 
     private final BootAnimation animation = new BootAnimation();
+    /** iPhone and iPad: the boot screen is the logo, not the animation (class comment). */
+    private final boolean logoSplash;
+    private final boolean pad;
+    private volatile boolean firstBootBar;  // the status is the first start's: a bar under the logo, not words
+    private final Paint logoPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final AtomicBoolean barRedrawPosted = new AtomicBoolean();
+    private final Runnable barRedraw = () -> {
+        barRedrawPosted.set(false);
+        draw();
+    };
     private long downSince = SystemClock.uptimeMillis();  // guarded by lock; when iOS was last seen missing
     private long splashStart;          // guarded by lock; when the animation began, 0 while it is not shown
     private long splashFade;           // guarded by lock; when it began to fade into the picture, or 0
@@ -296,6 +314,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         Device device = Device.current(context);
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
+        logoSplash = device.ios();
+        pad = device == Device.PAD;
+        logoPaint.setColor(Color.WHITE);
+        if (logoSplash) BootLogo.load(context, this::draw);  // off this thread; drawn once found
         phoneDisplayPrefs = device == Device.PHONE
                 ? context.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE) : null;
         macTouchPrefs = mac ? context.getSharedPreferences("panel", Context.MODE_PRIVATE) : null;
@@ -353,6 +375,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** What the screen says while there is no picture. */
     void setStatus(String line, String detail) {
+        // The first start's words (MainActivity) are a bar under the logo: an iPhone's own
+        // boot screen has no words. Any other status is a failure's, and is said.
+        Context c = getContext();
+        firstBootBar = line != null && (line.equals(c.getString(R.string.status_first_boot))
+                || line.equals(c.getApplicationContext().getString(R.string.status_first_boot)));
         status = line;
         statusDetail = detail;
         draw();
@@ -363,6 +390,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         status = line;
         statusDetail = detail;
         failed = true;  // the layer stays the guest's: failed hides it in draw and placeLayer
+        firstBootBar = false;
         draw();
     }
 
@@ -371,6 +399,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         layerFramesAtBoot = DisplayLink.frames();
         requestedHz = 0;  // the last boot's rate goes with it: the new guest reports its own
         failed = false;
+        firstBootBar = false;
         status = "";
         statusDetail = "";
         draw();
@@ -1242,7 +1271,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             long now = SystemClock.uptimeMillis();
             boolean up = up(now);
             moving = (surfaceReady || externalHolder != null) && (splashStart == 0 ? !up
-                    : splashFade != 0 || up || now - splashStart < (long) (BootAnimation.INTRO * 1000));
+                    : splashFade != 0 || up || now - splashStart < (long) (intro() * 1000));
         }
         if (moving && !ticking) {
             ticking = true;
@@ -1252,7 +1281,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** How far into its story the animation is at `now`, in seconds: it holds still at the end. Holds lock. */
     private float splashTime(long now) {
-        return Math.min(BootAnimation.INTRO, (now - splashStart) / 1000f);
+        return Math.min(intro(), (now - splashStart) / 1000f);
+    }
+
+    /** How long the boot screen moves before it holds still: the logo never moves. */
+    private float intro() {
+        return logoSplash ? 0 : BootAnimation.INTRO;
     }
 
     /**
@@ -1264,7 +1298,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             splashFade = 0;
             if (splashStart == 0 && now - downSince >= SPLASH_AFTER_MS) splashStart = now;
         } else if (splashStart != 0) {
-            if (splashFade == 0 && homeShown(now) && now - splashStart >= (long) (BootAnimation.INTRO * 1000))
+            if (splashFade == 0 && homeShown(now) && now - splashStart >= (long) (intro() * 1000))
                 splashFade = now;
             if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) splashStart = splashFade = 0;
         }
@@ -1300,6 +1334,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void drawSplash(Canvas c, float t, float opacity) {
         int saved = opacity < 1 ? c.saveLayerAlpha(screen, (int) (255 * opacity)) : c.save();
         c.drawColor(Color.BLACK);
+        if (logoSplash) {
+            drawLogo(c);
+            c.restoreToCount(saved);
+            return;
+        }
         float scale = Math.min(screen.width(), screen.height());
         float unit = scale * SPLASH_WIDTH / BootAnimation.WIDTH;
         float cy = screen.centerY() - (BootAnimation.TOP + BootAnimation.BOTTOM) / 2 * unit;
@@ -1330,6 +1369,63 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             c.restore();
         }
         c.restoreToCount(saved);
+    }
+
+    /**
+     * An iPhone's boot screen: the logo, white, in the middle of black (none until BootLogo
+     * has it, or where there is none); in the first start a thin bar under it; a failure's
+     * words under it. Holds lock.
+     */
+    private void drawLogo(Canvas c) {
+        float side = Math.min(screen.width(), screen.height());
+        float width = side * (pad ? LOGO_PAD : LOGO_PHONE);
+        float cx = screen.centerX(), cy = screen.centerY();
+        android.graphics.Path logo = BootLogo.outline();
+        if (logo != null) {
+            c.save();
+            c.translate(cx, cy);
+            c.scale(width, width);
+            c.drawPath(logo, logoPaint);
+            c.restore();
+        }
+        float below = cy + width * Math.max(1.2f, BootLogo.aspect()) / 2;
+        String said = status;
+        if (firstBootBar) {
+            // As iOS's own after an update: a thin track, white filling it. Its progress is the
+            // time since the screen came (a first start takes a minute or more), full once iOS
+            // is up; it is drawn again twice a second, not every frame, while it shows.
+            long now = SystemClock.uptimeMillis();
+            float done = up(now) ? 1f
+                    : 0.95f * (1f - (float) Math.exp(-(now - splashStart) / FIRST_BOOT_TAU_MS));
+            float barW = side * (pad ? 0.28f : 0.40f), barH = Math.max(2f, side * 0.011f);
+            float left = cx - barW / 2, top = below + side * 0.2f;
+            logoPaint.setColor(0xFF3A3A3C);
+            c.drawRoundRect(left, top, left + barW, top + barH, barH / 2, barH / 2, logoPaint);
+            logoPaint.setColor(Color.WHITE);
+            c.drawRoundRect(left, top, left + Math.max(barH, barW * done), top + barH, barH / 2, barH / 2, logoPaint);
+            if (done < 1f && barRedrawPosted.compareAndSet(false, true)) postDelayed(barRedraw, BAR_REDRAW_MS);
+        } else if (said != null && !said.isEmpty()) {
+            // A failure's word (MainActivity: the system did not start) stays: it says what to do.
+            float y = below + side * 0.2f;
+            textPaint.setAlpha(200);
+            textPaint.setTextSize(side * 0.045f);
+            c.drawText(said, cx, y, textPaint);
+            textPaint.setTextSize(side * 0.03f);
+            float room = screen.width() * 0.92f;
+            String detail = statusDetail;
+            android.text.TextPaint line = new android.text.TextPaint(textPaint);
+            line.setTextAlign(Paint.Align.LEFT);
+            android.text.StaticLayout layout = android.text.StaticLayout.Builder
+                    .obtain(detail, 0, detail.length(), line, (int) room)
+                    .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                    .setMaxLines(2)
+                    .setEllipsize(android.text.TextUtils.TruncateAt.END)
+                    .build();
+            c.save();
+            c.translate(cx - room / 2, y + side * 0.07f - line.getTextSize());
+            layout.draw(c);
+            c.restore();
+        }
     }
 
     // ---- the link (its reader thread) ----

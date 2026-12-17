@@ -28,4 +28,18 @@
     <string name="settings_gesture_pin">Keep swipes in iOS</string>
     <string name="settings_gesture_pin_detail">Pins iDroid while iOS runs, so the notification shade and Android\'s Home gesture leave iOS\'s swipes alone. Hold both volume buttons for 3 seconds to switch to Android\'s controls and back.</string>
     <string name="settings_gesture_pin_help">Android asks once to pin iDroid each time iOS starts. While pinned, swipes from the top and bottom edges reach iOS\'s Control Center, Notification Center and Home. Hold both volume buttons for 3 seconds to switch to Android\'s controls (system bars shown, Back leaves the app); hold them again to switch back. Android\'s own way out of pinning also works.</string>
+    <!-- GestureLock with Shizuku (SystemBars): Android's Home, Recents and shade off instead of pinning. -->
+    <string name="gestures_ios_shizuku">Android\'s Home, Recents and notification shade are off while iOS runs. Hold both volume buttons for 3 seconds to get them back.</string>
+    <string name="settings_gesture_pin_detail_shizuku">Shizuku turns off Android\'s Home, Recents and notification shade while iOS runs, without pinning. Hold both volume buttons for 3 seconds to switch to Android\'s controls and back.</string>
+    <string name="settings_shizuku">Shizuku</string>
+    <string name="settings_shizuku_missing">Not installed. With Shizuku, Android\'s swipes from the bottom are turned off while iOS runs, without pinning. Tap to get it.</string>
+    <string name="settings_shizuku_stopped">Not running. Tap to open Shizuku and start it.</string>
+    <string name="settings_shizuku_old">This version of Shizuku is too old. Tap to open it, then update it.</string>
+    <string name="settings_shizuku_ask">Tap to allow iDroid to use Shizuku.</string>
+    <string name="settings_shizuku_active">Active. Android\'s Home, Recents and notification shade are off while iOS runs.</string>
+    <string name="settings_shizuku_failed">Allowed, but Android refused to turn its controls off. Pinning is used instead.</string>
+    <string name="settings_shizuku_help">Shizuku lets iDroid turn off Android\'s Home and Recents gestures, the notification shade and pop-up notifications while iOS is in front, so every swipe from the bottom and top reaches iOS. It replaces pinning.\n\n1. Install Shizuku from Google Play or GitHub.\n2. In Android\'s developer options, turn on Wireless debugging (connect to Wi-Fi first).\n3. In Shizuku, tap Start under \"Start via Wireless debugging\" and pair it once, as it explains.\n4. Come back here and tap the Shizuku row to allow iDroid.\n\nAndroid\'s controls come back when you leave iDroid, when you hold both volume buttons for 3 seconds, and if iDroid stops. Back stays iOS\'s: from the left edge it goes back, from the right edge it goes Home. Shizuku must be started again after each restart of the phone.</string>
+    <!-- IosSleep: the guest is stopped a while after its screen went out of sight. -->
+    <string name="settings_ios_sleep">Let iOS sleep in the background</string>
+    <string name="settings_ios_sleep_detail">Two minutes after you leave iOS or turn the screen off, iOS pauses until you come back, as an iPhone sleeps. Saves a lot of battery. Not while iOS plays sound or installs an app. iOS\'s alarms and notifications do not arrive while it sleeps.</string>
 </resources>

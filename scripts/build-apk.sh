@@ -130,6 +130,14 @@ if command -v go >/dev/null; then
 else
   echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
 fi
+# Shizuku-API's MIT notice, for the class the app keeps from it (app/src/moe/shizuku/api/).
+mkdir -p "$O/assets"
+{
+  echo "== Shizuku-API (https://github.com/RikkaApps/Shizuku-API)"
+  sed -n '/^\/\/ MIT License/,/^\/\/ SOFTWARE\.$/s|^// \{0,1\}||p' app/src/moe/shizuku/api/BinderContainer.java
+  echo
+} >> "$O/assets/NOTICES.txt"
+(cd "$O" && zip -q base.apk assets/NOTICES.txt)
 # Both the standalone shim and a full driver build carry license notices.
 if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"

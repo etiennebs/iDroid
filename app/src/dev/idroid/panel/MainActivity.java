@@ -896,6 +896,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        IosSleep.wake();  // first: everything below talks to a running iOS
         if (displayManager != null && !mac && !watch) displayManager.registerDisplayListener(displayListener, volumeHandler);
         if (orientationLock != null) orientationLock.start();
         if (panel != null && !mac && !watch) panel.syncRotation();
@@ -1151,6 +1152,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (Device.current(this).ios()) IosSleep.away(this);  // out of sight: iOS sleeps after a while (IosSleep)
+        if (gestureLock != null) gestureLock.cancel();  // Android's controls back while iDroid is behind (onPause did already)
         if (mic != null) { mic.focus(false); mic = null; }
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
@@ -1183,6 +1186,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (gestureLock != null) gestureLock.destroy();
         if (visible == self) visible = null;
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;

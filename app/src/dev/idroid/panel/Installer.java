@@ -60,6 +60,7 @@ final class Installer {
      */
     private static void run(File home, Runnable task) {
         pending.incrementAndGet();
+        IosSleep.wakeSoon();  // the installer daemon is iOS's: it must run to install
         worker.execute(() -> {
             try {
                 if (new File(home, "root/sbin/launchd").exists()) task.run();

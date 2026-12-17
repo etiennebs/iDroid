@@ -25,6 +25,16 @@ import android.widget.Toast;
  * keeps working, and the system's own way out of pinning (swipe up and hold, or Back and
  * Overview held together) stays, so nobody is locked in by a crash.
  *
+ * <p>With Shizuku (ShizukuLink) running and iDroid allowed, there is a better way, and no
+ * pinning: SystemBars has Android's Home, Recents, notification shade and heads-up alerts
+ * turned off as the shell user would (the status bar's disable flags, as Android's own setup
+ * wizard and kiosk mode use them), while iOS is in front and its controls are on. Swipes from
+ * the bottom then reach iOS alone; Back is still Android's gesture, which MainActivity hands
+ * to iOS (its back swipe from the left edge, Home from the right). The flags are taken off as
+ * soon as the window goes behind or loses focus, on the switch to Android's controls, and by
+ * the system itself if iDroid's process dies (SystemBarsHelper). Where Shizuku goes away or
+ * the flags fail, pinning is asked for again.
+ *
  * <p>The other mode is Android's controls: the bars shown, no edge kept back from Android's
  * Back, nothing pinned, Back leaving the app. Holding both volume buttons for {@link #HOLD_MS}
  * switches between the two (MainActivity.volumeKey).
@@ -50,6 +60,7 @@ final class GestureLock {
     private static boolean androidControls;   // main thread: Android's bars and gestures are on
     private static boolean pinWanted = true;  // main thread: pinning is to be asked for when possible
     private static boolean relockAfterLaunch; // main thread: pinning was ended for a launch
+    private static boolean barsToldOnce;      // main thread: the switch's toast was shown for the flags
 
     interface Host {
         /** iOS is on the panel, the window is in front, focused and the whole screen's. */
@@ -63,15 +74,26 @@ final class GestureLock {
     private final boolean pinnable;  // iPhone and iPad: their swipes come in from the glass's edges
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean asking;  // main thread: ask is posted
+    private boolean barsOff; // main thread: this window has SystemBars on (Android's controls off)
+    private boolean usedBars; // main thread: SystemBars was usable at the last look
     private final Runnable ask = () -> {
         asking = false;
         askNow();
     };
+    private final Runnable shizukuChanged = this::shizukuChanged;
 
     GestureLock(Activity activity, Host host, boolean pinnable) {
         this.activity = activity;
         this.host = host;
         this.pinnable = pinnable;
+        usedBars = SystemBars.usable();
+        ShizukuLink.addListener(shizukuChanged);
+    }
+
+    /** The activity is destroyed: Android's controls back, no more listening. */
+    void destroy() {
+        cancel();
+        ShizukuLink.removeListener(shizukuChanged);
     }
 
     static boolean androidControls() {
@@ -95,6 +117,7 @@ final class GestureLock {
         }
         Log.i(TAG, androidControls ? "Android's controls" : "iOS's controls");
         host.applyMode();
+        if (!androidControls && useBars()) barsToldOnce = true;  // this toast says it
         Toast.makeText(activity, androidControls ? R.string.gestures_android : R.string.gestures_ios,
                 Toast.LENGTH_LONG).show();
         maybeAsk();
@@ -106,19 +129,65 @@ final class GestureLock {
      * is not started over.
      */
     void maybeAsk() {
+        if (useBars()) {
+            holdBars();
+            return;
+        }
         if (asking || !wantsPin()) return;
         asking = true;
         handler.postDelayed(ask, ASK_DELAY_MS);
     }
 
-    /** The window goes behind or loses focus: no dialog for a window that is not there. */
+    /**
+     * The window goes behind or loses focus: no dialog for a window that is not there, and
+     * Android's controls back (SystemBars) while iOS is not the one being used.
+     */
     void cancel() {
         handler.removeCallbacks(ask);
         asking = false;
+        releaseBars();
+    }
+
+    /** SystemBars instead of pinning: wherever pinning would be wanted, and Shizuku lets it. */
+    private boolean useBars() {
+        return pinnable && !androidControls && pinEnabled(activity) && SystemBars.usable();
+    }
+
+    /** Android's controls off, if this window is where iOS is shown and used now. */
+    private void holdBars() {
+        if (barsOff || activity.isFinishing() || activity.isDestroyed() || !host.canPin()) return;
+        if (lockState() == ActivityManager.LOCK_TASK_MODE_PINNED) unpin();  // pinned before Shizuku came
+        pinWanted = relockAfterLaunch = false;
+        barsOff = true;
+        SystemBars.set(activity, true);
+        Log.i(TAG, "Android's controls off (Shizuku)");
+        if (!barsToldOnce) {  // no dialog says it, as pinning's does: once, how to get them back
+            barsToldOnce = true;
+            Toast.makeText(activity, R.string.gestures_ios_shizuku, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void releaseBars() {
+        if (!barsOff) return;
+        barsOff = false;
+        SystemBars.set(activity, false);
+    }
+
+    /** Shizuku came, went, was allowed or failed: the flags or pinning, whichever now applies. */
+    private void shizukuChanged() {
+        boolean usable = SystemBars.usable();
+        if (usable == usedBars) return;
+        usedBars = usable;
+        if (!usable) {
+            releaseBars();
+            pinWanted = true;  // pinning instead, asked for once
+        }
+        if (!activity.isFinishing() && !activity.isDestroyed()) maybeAsk();
     }
 
     private boolean wantsPin() {
-        return pinnable && !androidControls && (pinWanted || relockAfterLaunch) && pinEnabled(activity);
+        return pinnable && !androidControls && (pinWanted || relockAfterLaunch) && pinEnabled(activity)
+                && !SystemBars.usable();
     }
 
     private void askNow() {

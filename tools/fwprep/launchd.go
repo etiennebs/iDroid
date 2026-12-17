@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v23\n"
+const launchdPruneVersion = "p1-2-v24\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -125,7 +125,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.modelcatalogd",
 	"com.apple.modelmanagerd",
 	"com.apple.visualintelligenced",
-	"com.apple.spotlightknowledged",
 	"com.apple.spotlightknowledged.updater",
 	"com.apple.parsecd",
 	"com.apple.triald",
@@ -316,13 +315,17 @@ var accountServiceLabels = []string{
 //	disabled every search comes back empty, in Settings' search field (Settings' panes are
 //	items of that index) and the Home Screen's Spotlight alike. On demand only, so none of
 //	their own indexing activities starts them; a client still asks for searchd soon after
-//	boot. spotlightknowledged (the knowledge and semantic indexes) and parsecd (server
-//	suggestions) stay disabled: a search by name needs neither.
+//	boot. com.apple.spotlightknowledged: the Home Screen's Spotlight found nothing with the
+//	two above alone while the App Library's own search worked (Galaxy S25, 27.2.1): its
+//	queries go through the knowledge daemon as well. On demand too; its updater, which
+//	rebuilds the knowledge indexes in the background, and parsecd (server suggestions) stay
+//	disabled.
 var launchdReenabledLabels = append([]string{
 	"com.apple.biomed",
 	"com.apple.spotlight.IndexAgent",
 	"com.apple.searchd",
 	"com.apple.corespotlightservice",
+	"com.apple.spotlightknowledged",
 	"com.apple.homed",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -523,6 +526,7 @@ var watchDisabledLabels = []string{
 	"com.apple.spotlight.IndexAgent",
 	"com.apple.searchd",
 	"com.apple.corespotlightservice",
+	"com.apple.spotlightknowledged",
 	"com.apple.homed",
 	"com.apple.healthlited",
 	"com.apple.locationd",

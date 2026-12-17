@@ -32,12 +32,13 @@ import java.util.Locale;
 
 /**
  * The first-run guide: what a user who has only this app needs before iOS starts. This
- * device (can it run iOS at all), its GPU, Android's limits on an app's processes, the
- * firmware (downloaded from Apple's servers, DownloadService) and what the first start is
- * like. MainActivity opens it while Setup.needed says so.
+ * device (can it run iOS at all), its GPU, Android's limits on an app's processes, how iOS's
+ * and Android's controls share the phone (ControlsGuide: iPhone and iPad), the firmware
+ * (downloaded from Apple's servers, DownloadService) and what the first start is like.
+ * MainActivity opens it while Setup.needed says so.
  */
 public final class SetupActivity extends Activity {
-    private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, FIRST_BOOT }
+    private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, CONTROLS, FIRMWARE, FIRST_BOOT }
 
     /** An extra: the guide starts at the firmware step (a device whose system Settings deleted). */
     static final String FIRMWARE_STEP = "dev.idroid.panel.setup.FIRMWARE";
@@ -210,6 +211,7 @@ public final class SetupActivity extends Activity {
             firmwareNext = true;
         }
         java.util.List<Step> steps = steps();
+        if (!steps.contains(step)) step = Step.BACKGROUND;  // a step this device has not (the controls: Mac, watch)
         int n = steps.indexOf(step), of = steps.size() - 1;
         stepLabel.setText(n <= 0 ? "" : getString(R.string.setup_step, n, of));
         stepLabel.setVisibility(n <= 0 ? View.GONE : View.VISIBLE);  // the welcome step has none: no empty line
@@ -230,6 +232,7 @@ public final class SetupActivity extends Activity {
             case DEVICE: device(); break;
             case GPU: gpu(); break;
             case BACKGROUND: background(); break;
+            case CONTROLS: controls(); break;
             case FIRMWARE: firmware(); break;
             case FIRST_BOOT: firstBoot(); break;
         }
@@ -413,7 +416,9 @@ public final class SetupActivity extends Activity {
     }
 
     private java.util.List<Step> steps() {
-        return java.util.Arrays.asList(Step.values());
+        java.util.List<Step> all = new java.util.ArrayList<>(java.util.Arrays.asList(Step.values()));
+        if (!ControlsGuide.applies(this)) all.remove(Step.CONTROLS);
+        return all;
     }
 
     /** Whether iOS will draw on the CPU; null while the GPU has not answered for this device. */
@@ -842,12 +847,25 @@ public final class SetupActivity extends Activity {
         progressDetail.setTextColor(color);
     }
 
+    /**
+     * How the controls work, before the firmware: screen pinning is best turned on before the
+     * first start asks for it, and the volume-button chord is the way back to Android. Nothing
+     * here holds Next back; Settings opens the same page later.
+     */
+    private void controls() {
+        title.setText(words(getText(R.string.controls_title)));
+        ControlsGuide.fill(ui, body);
+    }
+
     private void firstBoot() {
         title.setText(words(getText(R.string.first_boot_title)));
         boolean mac = Device.current(this) == Device.MAC;
         text(body, getText(mac ? R.string.first_boot_body_mac : R.string.first_boot_body), 16, WHITE);
+        if (ControlsGuide.applies(this))  // read again just before the start: the way back to Android is in it
+            button(body, getString(R.string.controls_open), v -> ControlsGuide.show(this));
         boolean firmware = Kernel.hasFirmware(this);
         if (!firmware) text(body, getString(R.string.first_boot_no_firmware), 15, RED);
+        else if (Device.current(this).ios()) BootLogo.load(this, null);  // the boot screen's logo, found before Start
         next.setText(words(getText(R.string.first_boot_start)));
         next.setEnabled(firmware);
         next.setOnClickListener(v -> {

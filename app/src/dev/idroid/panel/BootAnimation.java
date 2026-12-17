@@ -7,7 +7,8 @@ import android.graphics.Paint;
 import android.graphics.Path;
 
 /**
- * What the panel shows while iOS is not there yet, and what this project is: iOS inside
+ * What the panel shows while a watch's or a Mac's system is not there yet (an iPhone and an
+ * iPad show their own boot logo instead: BootLogo), and what this project is: iOS inside
  * Android. An Android robot stands there and holds up a hand; a white apple drops into
  * it; the robot tips its head open like a lid and throws the apple in, the lid shuts,
  * and the apple shows on the robot's belly, where it stays (the app's icon is this picture, tools/gen_logo.py).

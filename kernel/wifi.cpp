@@ -471,6 +471,7 @@ constexpr uint32_t kScanTraces = 12;
 struct ScanTrace {
   bool open = false;
   uint32_t type = 0, channels = 0, served = 0, logged = 0;
+  int32_t first_val = 0;
 };
 ScanTrace g_trace;
 
@@ -486,8 +487,9 @@ void trace_scan_request(uint32_t type, uint32_t channels) {
   g_trace.served = 0;
 }
 
-void trace_scan_result(bool given, uint32_t nearby, uint32_t req_len) {
+void trace_scan_result(bool given, uint32_t nearby, uint32_t req_len, int32_t req_val) {
   if (given) {
+    if (g_trace.served == 0) g_trace.first_val = req_val;
     ++g_trace.served;
     return;
   }
@@ -497,8 +499,8 @@ void trace_scan_result(bool given, uint32_t nearby, uint32_t req_len) {
   }
   g_trace.open = false;
   ++g_trace.logged;
-  logf("ikernel: wifi: %s scanned (type %u, %u channels): read %u networks of %u nearby (len %u)",
-       exe_base(), g_trace.type, g_trace.channels, g_trace.served, nearby, req_len);
+  logf("ikernel: wifi: %s scanned (type %u, %u channels): read %u networks of %u nearby (len %u, val %d then %d)",
+       exe_base(), g_trace.type, g_trace.channels, g_trace.served, nearby, req_len, g_trace.first_val, req_val);
 }
 
 bool channel_matches_scan_locked(uint32_t ch) {
@@ -684,7 +686,7 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
       // The list is the associated network first, then the other networks Android's last scan
       // saw (report_scan), each only when its channel is among the ones the request named.
       if (!r.powered || !g_shared) {
-        trace_scan_result(false, 0, req.req_len);
+        trace_scan_result(false, 0, req.req_len, req.req_val);
         return Sys::fail(d::EIO_);
       }
       Report pick{};
@@ -692,7 +694,16 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
       uint32_t nearby_now = 0;
       {
         shm::Hold hold(g_shared->lock);
-        const uint32_t want = g_shared->scan_index++;
+        // Each process reads the list from its start once per scan: a cursor shared by every
+        // process gave a second reader's calls the first one's entries (iOS listed one network
+        // of several).
+        static uint32_t my_scan = 0, my_index = 0;
+        const uint32_t scan_now = g_shared->scan_gen.load(std::memory_order_relaxed);
+        if (scan_now != my_scan) {
+          my_scan = scan_now;
+          my_index = 0;
+        }
+        const uint32_t want = my_index++;
         uint32_t seen = 0;
         if (assoc && channel_matches_scan_locked(freq_to_channel(r.frequency)) && seen++ == want) {
           pick = r;
@@ -727,7 +738,7 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
           logf("ikernel: wifi: %s reads a scan result into %u bytes: too small", exe_base(), req.req_len);
         }
       }
-      trace_scan_result(have, nearby_now, req.req_len);
+      trace_scan_result(have, nearby_now, req.req_len, req.req_val);
       if (!have) return Sys::fail(d::EIO_);
       return fill_scan_result(req, pick);
     }
